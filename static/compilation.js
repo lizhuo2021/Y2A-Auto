@@ -566,5 +566,9 @@
   });
 
   loadPool().catch((e) => showToast(e.message));
-  loadEpisodes().catch((e) => showToast(e.message));
+  loadEpisodes().then(() => {
+    // 任务列表跳转：/compilation/#episode-N 直接打开该期详情
+    const m = location.hash.match(/^#episode-(\d+)$/);
+    if (m) openDetail(Number(m[1]));
+  }).catch((e) => showToast(e.message));
 })();

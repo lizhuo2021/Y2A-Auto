@@ -35,6 +35,7 @@ from .cover import COVER_SIZES, CoverSizeError, validate_cover_size
 from .metadata import build_metadata, build_title, posting_info_text, validate_metadata_edit
 from .planner import MixedLanguageError, next_episode_number, plan_episode, validate_plan_language
 from .state import CompilationState
+from .task_sync import sync_episode_task
 
 _jobs: dict[int, dict] = {}
 _jobs_lock = threading.Lock()
@@ -182,6 +183,15 @@ def create_compilation_blueprint(
         if job:
             ep["job"] = dict(job)
         return ep
+
+    def sync_task(state, ep_no, metadata=None):
+        """合集期状态同步到任务列表（方案A，best-effort 不阻断主流程）。"""
+        try:
+            ep = state.get_episode(ep_no)
+            if ep:
+                sync_episode_task(ep, tasks_db_path, metadata=metadata)
+        except Exception:
+            pass
 
     # ---------------- 页面 ----------------
     @bp.route("/")
@@ -380,8 +390,11 @@ def create_compilation_blueprint(
     def api_episodes():
         state = make_state()
         try:
+            episodes = state.get_episodes()
+            for e in episodes:  # 往期回填任务列表，upsert 同一条不刷屏
+                sync_episode_task(e, tasks_db_path)
             return jsonify({"success": True,
-                            "episodes": [episode_view(e) for e in state.get_episodes()]})
+                            "episodes": [episode_view(e) for e in episodes]})
         finally:
             state.close()
 
@@ -481,6 +494,7 @@ def create_compilation_blueprint(
             if state.get_episode(ep_no) is None:
                 return err(f"第{ep_no}期不存在", 404)
             state.mark_published(ep_no, data.get("bvid", ""))
+            sync_task(state, ep_no)
             return jsonify({"success": True})
         finally:
             state.close()
@@ -529,6 +543,7 @@ def create_compilation_blueprint(
                 "subtitle_status": result.subtitle_status, "error_message": "",
                 "items": items,
             })
+            sync_task(state, ep_no)
             with _jobs_lock:
                 _jobs[ep_no] = {"status": "built", "output_dir": result.output_dir}
         except Exception as e:  # noqa: BLE001 页面要看到失败原因
@@ -540,6 +555,7 @@ def create_compilation_blueprint(
                                           "items": ep["items"]})
             except Exception:
                 pass
+            sync_task(state, ep_no)
             with _jobs_lock:
                 _jobs[ep_no] = {"status": "failed", "error": str(e)}
         finally:
@@ -559,6 +575,7 @@ def create_compilation_blueprint(
                 return err(f"第{ep_no}期已投稿，不能重新合成")
             state.upsert_episode({**ep, "status": "building", "error_message": "",
                                   "items": ep["items"]})
+            sync_task(state, ep_no)
         finally:
             state.close()
         with _jobs_lock:
@@ -596,6 +613,7 @@ def create_compilation_blueprint(
             runner = publish_runner or publish_episode
             bvid = runner(metadata_path)
             state.mark_published(ep_no, bvid or "")
+            sync_task(state, ep_no, metadata=meta)
             return jsonify({"success": True, "bvid": bvid})
         except Exception as e:  # noqa: BLE001
             return err(str(e))
@@ -653,6 +671,7 @@ def create_compilation_blueprint(
                 ep_no, title=meta["title"],
                 metadata_json=json.dumps(saved, ensure_ascii=False))
             written = _write_metadata_files(ep, meta)
+            sync_task(state, ep_no, metadata=meta)
             return jsonify({"success": True, "metadata": meta,
                             "posting_info": posting_info_text(meta),
                             "warnings": warnings, "written_files": written})
@@ -698,12 +717,15 @@ def create_compilation_blueprint(
                 status = state.unmark_published(ep_no)
                 if "bvid" in data:
                     state.update_episode_fields(ep_no, bvid=str(data["bvid"] or ""))
+                sync_task(state, ep_no)
                 return jsonify({"success": True, "status": status})
             bvid = str(data.get("bvid", ep.get("bvid") or "") or "")
             if data.get("mark_published") or ep.get("status") == "published":
                 state.mark_published(ep_no, bvid)
+                sync_task(state, ep_no)
                 return jsonify({"success": True, "status": "published", "bvid": bvid})
             state.update_episode_fields(ep_no, bvid=bvid)
+            sync_task(state, ep_no)
             return jsonify({"success": True, "status": ep.get("status"), "bvid": bvid})
         finally:
             state.close()
@@ -723,6 +745,7 @@ def create_compilation_blueprint(
                 return err(f"第{ep_no}期状态 {ep['status']}，不能重新翻译")
             state.upsert_episode({**ep, "status": "building", "error_message": "",
                                   "items": ep["items"]})
+            sync_task(state, ep_no)
         finally:
             state.close()
         with _jobs_lock:
