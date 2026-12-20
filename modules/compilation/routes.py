@@ -27,7 +27,8 @@ from flask import Blueprint, jsonify, redirect, render_template, request, send_f
 from .builder import (BuildDeps, BuildRequest, build_episode, make_license_fetcher,
                       make_placeholder_covers, publish_episode)
 from .subtitles import EnglishSubtitleProcessor
-from .catalog import (ALLOWED_CATEGORIES, build_pool, get_author_pool,
+from .catalog import (ALLOWED_CATEGORIES, build_pool,
+                      detect_language_exclusion, get_author_pool,
                       get_monitor_videos, sync_monitor_pool, verify_license)
 from .cover import COVER_SIZES, CoverSizeError, validate_cover_size
 from .metadata import build_metadata, build_title, posting_info_text, validate_metadata_edit
@@ -65,8 +66,17 @@ def _item_dict(item) -> dict:
             "duration": item.duration, "channel": item.channel,
             "channel_id": item.channel_id, "url": item.url,
             "source": item.source, "cc_by": item.cc_by,
+            "description": getattr(item, "description", ""),
+            "exclusion_reason": getattr(item, "exclusion_reason", ""),
         }
     d.setdefault("language", "")
+    d.setdefault("exclusion_reason", "")
+    # 防御：存量误归（标题/简介含韩语等）即使分类写着英文也不可选
+    excluded = detect_language_exclusion(d.get("title") or "",
+                                         d.get("description") or "")
+    if excluded:
+        d["language"], d["exclusion_reason"] = excluded
+        d["category"] = ""
     if not d["language"] and d.get("category"):
         from .catalog import LANG_OF_CATEGORY
 
@@ -76,6 +86,7 @@ def _item_dict(item) -> dict:
     d["license_status"] = ("unverified" if d.get("cc_by") is None else
                            "cc_by" if d["cc_by"] else "non_cc_by")
     d["selectable"] = bool(d.get("category") in ALLOWED_CATEGORIES
+                           and not d.get("exclusion_reason")
                            and d.get("cc_by") is not False)
     return d
 
@@ -272,6 +283,9 @@ def create_compilation_blueprint(
                 category=i["category"], duration=float(i.get("duration") or 0),
                 channel=i.get("channel", ""), channel_id=i.get("channel_id", ""),
                 cc_by=i.get("cc_by"),
+                description=i.get("description", ""),
+                detected_language=i.get("language", ""),
+                exclusion_reason=i.get("exclusion_reason", ""),
             ) for i in pool_items if i.get("category")]
             ep_no = next_episode_number(state.get_episodes())
             plan = plan_episode(pool, used_ids=state.used_video_ids(),
@@ -308,7 +322,10 @@ def create_compilation_blueprint(
 
             class _I:
                 def __init__(self, d):
+                    self.video_id = d.get("video_id", "")
                     self.language = d.get("language", "")
+                    self.category = d.get("category", "")
+                    self.exclusion_reason = d.get("exclusion_reason", "")
 
             try:
                 language = validate_plan_language([_I(i) for i in items])
@@ -320,7 +337,9 @@ def create_compilation_blueprint(
             unclassified = [i["video_id"] for i in items
                             if i.get("category") not in ALLOWED_CATEGORIES]
             if unclassified:
-                return err(f"以下歌曲未分类（非单曲/待确认），不能入期: {unclassified}")
+                reasons = {i["video_id"]: i.get("exclusion_reason") or "非单曲/待确认"
+                           for i in items if i["video_id"] in unclassified}
+                return err(f"以下歌曲不能入期: {reasons}")
             ep_no = int(data.get("episode") or next_episode_number(state.get_episodes()))
             existing = state.get_episode(ep_no)
             if existing and existing.get("status") in ("building", "published"):

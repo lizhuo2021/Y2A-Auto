@@ -121,6 +121,11 @@ class CompilationState:
         for col in ("subtitle_status", "error_message", "metadata_json"):
             if col not in cols:
                 c.execute(f"ALTER TABLE compilation_episodes ADD COLUMN {col} TEXT DEFAULT ''")
+        # 语言判定原因/简介（韩语误归修正与页面展示）
+        pool_cols = {r[1] for r in c.execute("PRAGMA table_info(compilation_pool)")}
+        for col in ("description", "exclusion_reason"):
+            if col not in pool_cols:
+                c.execute(f"ALTER TABLE compilation_pool ADD COLUMN {col} TEXT DEFAULT ''")
         c.commit()
 
     # ---- episodes ----
@@ -282,21 +287,32 @@ class CompilationState:
         for item in items:
             get = item.get if isinstance(item, dict) else lambda k, d=None: getattr(item, k, d)
             cc_by = get("cc_by")
+            # 语言排除/存量修正时强制覆盖分类（清掉误归的英文），
+            # 否则沿用不降级：空分类不覆盖已有 catalog 分类。
+            force = bool(get("force_classification") or get("exclusion_reason"))
             self._conn.execute(
                 """
                 INSERT INTO compilation_pool
                     (video_id, channel, channel_id, title, category, language,
-                     duration, cc_by, source)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     duration, cc_by, source, description, exclusion_reason)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(video_id) DO UPDATE SET
                     channel=CASE WHEN excluded.channel='' THEN compilation_pool.channel ELSE excluded.channel END,
                     channel_id=CASE WHEN excluded.channel_id='' THEN compilation_pool.channel_id ELSE excluded.channel_id END,
                     title=CASE WHEN excluded.title='' THEN compilation_pool.title ELSE excluded.title END,
-                    category=CASE WHEN excluded.category='' THEN compilation_pool.category ELSE excluded.category END,
-                    language=CASE WHEN excluded.language='' THEN compilation_pool.language ELSE excluded.language END,
+                    category=CASE WHEN ? THEN excluded.category
+                                  WHEN excluded.category='' THEN compilation_pool.category
+                                  ELSE excluded.category END,
+                    language=CASE WHEN ? THEN excluded.language
+                                  WHEN excluded.language='' THEN compilation_pool.language
+                                  ELSE excluded.language END,
                     duration=CASE WHEN excluded.duration=0 THEN compilation_pool.duration ELSE excluded.duration END,
                     cc_by=COALESCE(excluded.cc_by, compilation_pool.cc_by),
-                    source=excluded.source
+                    source=excluded.source,
+                    description=CASE WHEN excluded.description='' THEN compilation_pool.description ELSE excluded.description END,
+                    exclusion_reason=CASE WHEN ? THEN excluded.exclusion_reason
+                                          WHEN excluded.exclusion_reason='' THEN compilation_pool.exclusion_reason
+                                          ELSE excluded.exclusion_reason END
                 """,
                 (
                     get("video_id") or get("id"),
@@ -304,10 +320,13 @@ class CompilationState:
                     get("channel_id", "") or "",
                     get("title", "") or "",
                     get("category", "") or "",
-                    get("language", "") or "",
+                    get("language", "") or get("detected_language", "") or "",
                     float(get("duration") or 0),
                     None if cc_by is None else int(bool(cc_by)),
                     get("source", "monitor") or "monitor",
+                    get("description", "") or "",
+                    get("exclusion_reason", "") or "",
+                    int(force), int(force), int(force),
                 ),
             )
         self._conn.commit()

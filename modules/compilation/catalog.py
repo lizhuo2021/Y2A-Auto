@@ -44,9 +44,25 @@ _COMPILATION_RE = re.compile(
     r"合集|compilation|collection|full album|non-?stop|小时|hour|分钟超长|超长版",
     re.IGNORECASE,
 )
-_KOREAN_RE = re.compile(r"[가-힣]")
+# 语言文字检测（入池阶段提前识别，不等合成）：
+# 谚文音节 U+AC00–D7A3、谚文字母 U+1100–11FF 及兼容/扩展字母区。
+_KOREAN_RE = re.compile(
+    r"[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7a3\ud7b0-\ud7ff]")
+_JAPANESE_RE = re.compile(r"[\u3040-\u30ff\u31f0-\u31ff\uff66-\uff9d]")
+_CYRILLIC_RE = re.compile(r"[\u0400-\u04ff\u0500-\u052f]")
+# 其他非中英文字（阿拉伯/希伯来/泰/天城/希腊/亚美尼亚/格鲁吉亚等）同样不归英文
+_OTHER_SCRIPT_RE = re.compile(
+    r"[\u0370-\u03ff\u0530-\u058f\u0590-\u05ff\u0600-\u06ff\u0900-\u097f"
+    r"\u0e00-\u0e7f\u10a0-\u10ff\u1780-\u17ff]")
 _CJK_RE = re.compile(r"[一-鿿]")
 _LATIN_RE = re.compile(r"[A-Za-z]")
+# 标题/简介明说韩语/日语版（无谚文/假名时也排除）
+_KOREAN_TEXT_RE = re.compile(
+    r"한국어|한국\s*동요|韩语|韓語|korean\s+(version|song|nursery)|in\s+korean|"
+    r"en\s*[-+/&]\s*ko\b|ko\s*[-+/&]\s*en\b|english\s*[-+/&]\s*korean|"
+    r"korean\s*[-+/&]\s*english", re.IGNORECASE)
+_JAPANESE_TEXT_RE = re.compile(
+    r"日本語|日语|japanese\s+(version|song|nursery)|in\s+japanese", re.IGNORECASE)
 # 单曲时长上限（秒）：超过视为长合集，不进单曲池
 MAX_SINGLE_DURATION_S = 600
 
@@ -75,11 +91,18 @@ class PoolItem:
     url: str = ""
     source: str = "monitor"  # monitor / catalog / manual
     cc_by: Optional[bool] = None  # None=未核验
+    description: str = ""
+    detected_language: str = ""  # 排除类语言（韩语/日语/其他语言）
+    exclusion_reason: str = ""  # 非空=语言排除，不可选
     extra: dict = field(default_factory=dict)
 
     @property
     def language(self) -> str:
-        return LANG_OF_CATEGORY[self.category]
+        return LANG_OF_CATEGORY.get(self.category, self.detected_language)
+
+    @property
+    def selectable(self) -> bool:
+        return self.category in ALLOWED_CATEGORIES and not self.exclusion_reason
 
     @property
     def needs_zh_subs(self) -> bool:
@@ -149,9 +172,15 @@ def get_monitor_videos(db_path: Optional[str] = None) -> list[dict]:
             if not cols:
                 return []
             has_cfg = "config_id" in cols
+            # 简介/语言元数据列若存在（未来监控扩展）一并读出供语言判定
+            optional = [c for c in ("description", "video_description",
+                                    "language", "audio_language",
+                                    "default_audio_language", "default_language")
+                        if c in cols]
+            extra_cols = "".join(f", h.{c}" for c in optional)
             rows = conn.execute(
                 "SELECT h.video_id, h.video_title, h.channel_title, h.duration, "
-                "h.published_at, h.run_time"
+                "h.published_at, h.run_time" + extra_cols
                 + (", h.config_id, c.name AS config_name, c.channel_ids "
                    "FROM monitor_history h LEFT JOIN monitor_configs c "
                    "ON c.id = h.config_id " if has_cfg else
@@ -227,43 +256,170 @@ def is_blacklisted_channel(channel_name: str) -> bool:
     return any(kw in name for kw in BLACKLISTED_CHANNEL_KEYWORDS)
 
 
+
+_LANGUAGE_HINT_KEYS = (
+    "language", "audio_language", "default_audio_language",
+    "default_language", "lang", "locale", "audioLanguage",
+    "defaultAudioLanguage", "defaultLanguage",
+)
+
+
+def extract_language_hint(video: dict):
+    """从监控/catalog dict 提取语言元数据（无则 None）。"""
+    if not isinstance(video, dict):
+        return None
+    values = [video[k] for k in _LANGUAGE_HINT_KEYS if video.get(k)]
+    return values or None
+
+
+def _normalize_language_hint(hint) -> set:
+    """语言元数据 -> {'ko'|'ja'|'zh'|'en'|'other'} 集合。"""
+    if hint is None:
+        return set()
+    if isinstance(hint, dict):
+        hint = [hint.get(k) for k in _LANGUAGE_HINT_KEYS if hint.get(k)] \
+            or list(hint.values())
+    if isinstance(hint, (list, tuple, set)):
+        out = set()
+        for h in hint:
+            out |= _normalize_language_hint(h)
+        return out
+    text = str(hint).strip().lower()
+    if not text:
+        return set()
+    # 多语言分隔（en/ko、en,ko）
+    parts = re.split(r"[,;/+&|]", text)
+    if len(parts) > 1:
+        out = set()
+        for part in parts:
+            out |= _normalize_language_hint(part)
+        return out
+    code = re.split(r"[-_]", text)[0]
+    if code in ("ko", "kor") or "korean" in text or "한국" in text or "韩" in text:
+        return {"ko"}
+    if code in ("ja", "jpn") or "japanese" in text or "日本" in text or "日语" in text:
+        return {"ja"}
+    if code in ("zh", "chi", "zho", "cmn") or "chinese" in text or "中文" in text \
+            or "国语" in text or "普通话" in text:
+        return {"zh"}
+    if code in ("en", "eng") or "english" in text or "英文" in text:
+        return {"en"}
+    if re.fullmatch(r"[a-z]{2,3}", code) or text:
+        return {"other"}
+    return set()
+
+
+def detect_language_exclusion(title: str = "", description: str = "",
+                              language_hint=None):
+    """提前识别非中英语言。返回 (语言标签, 排除原因) 或 None。
+
+    韩语优先：标题或简介含谚文/明说韩语一律判韩语排除，
+    即使同时有中文/英文（英韩、韩中混排都不入池）。
+    语言元数据与文字检测任一指向非中英即排除（更保守者为准）。
+    """
+    title = title or ""
+    description = description or ""
+    hints = _normalize_language_hint(language_hint)
+    for label, text in (("标题", title), ("简介", description)):
+        if _KOREAN_RE.search(text) or _KOREAN_TEXT_RE.search(text):
+            return "韩语", f"含韩语{label}已排除"
+    if "ko" in hints:
+        return "韩语", "语言元数据为韩语已排除"
+    for label, text in (("标题", title), ("简介", description)):
+        if _JAPANESE_RE.search(text) or _JAPANESE_TEXT_RE.search(text):
+            return "日语", f"含日语{label}已排除"
+    if "ja" in hints:
+        return "日语", "语言元数据为日语已排除"
+    for label, text in (("标题", title), ("简介", description)):
+        if _CYRILLIC_RE.search(text):
+            return "其他语言", f"含西里尔文字{label}已排除"
+        if _OTHER_SCRIPT_RE.search(text):
+            return "其他语言", f"含非中英文字{label}已排除"
+    if "other" in hints:
+        return "其他语言", "语言元数据为非中英语言已排除"
+    return None
+
+
+def classify_with_reason(
+    title: str,
+    duration: Optional[float] = None,
+    category_hint: Optional[str] = None,
+    description: str = "",
+    language_hint=None,
+) -> tuple:
+    """分类并给出判定。返回 (category|None, 检测语言, 排除原因)。
+
+    语言排除（韩/日/其他）优先于一切分类提示——catalog 误标
+    English single 的韩语视频也在这里被拦下并修正。
+    """
+    title = title or ""
+    excluded = detect_language_exclusion(title, description, language_hint)
+    if excluded:
+        return None, excluded[0], excluded[1]
+    hints = _normalize_language_hint(language_hint)
+    hint_text = str(category_hint or "")
+    if re.search(r"\bko\b|korean|韩", hint_text, re.IGNORECASE):
+        return None, "韩语", "分类标注为韩语已排除"
+    if re.search(r"\bja\b|japanese|日语|日本語", hint_text, re.IGNORECASE):
+        return None, "日语", "分类标注为日语已排除"
+    # 元数据与分类提示冲突：以更保守（排除）为准
+    if category_hint in ALLOWED_CATEGORIES and hints:
+        cat_lang = LANG_OF_CATEGORY[category_hint]
+        if cat_lang == "英文" and hints == {"zh"}:
+            return None, "中文", "语言元数据与分类冲突已排除"
+        if cat_lang == "中文" and hints == {"en"}:
+            return None, "英文", "语言元数据与分类冲突已排除"
+    if category_hint in ALLOWED_CATEGORIES:
+        return category_hint, LANG_OF_CATEGORY[category_hint], ""
+    if category_hint:  # 明确标了其他类别（合集等）
+        return None, "", ""
+    if _COMPILATION_RE.search(title):
+        return None, "", ""
+    if duration is not None and duration > MAX_SINGLE_DURATION_S:
+        return None, "", ""
+    lowered = title.lower()
+    cjk = len(_CJK_RE.findall(title))
+    latin = len(_LATIN_RE.findall(title))
+    if "双语" in title or "bilingual" in lowered or hints == {"zh", "en"}:
+        return "EN+ZH bilingual single", "英文", ""
+    if "中文版" in title or "国语" in title or "中文儿歌" in title:
+        if hints == {"en"}:
+            return None, "英文", "语言元数据与标题冲突已排除"
+        return "Chinese single", "中文", ""
+    if "英文版" in title or "english version" in lowered:
+        if hints == {"zh"}:
+            return None, "中文", "语言元数据与标题冲突已排除"
+        return "English single", "英文", ""
+    if hints == {"zh"}:
+        # 元数据说中文但标题纯英文：冲突，保守排除待确认
+        if latin and not cjk:
+            return None, "中文", "语言元数据与标题冲突已排除"
+        return "Chinese single", "中文", ""
+    if hints == {"en"}:
+        if cjk and not latin:
+            return None, "英文", "语言元数据与标题冲突已排除"
+        if cjk and latin:
+            return None, "", ""  # 中英混排标题仍待确认，不误杀双语
+        return "English single", "英文", ""
+    if cjk and not latin:
+        return "Chinese single", "中文", ""
+    if latin and not cjk:
+        return "English single", "英文", ""
+    # 中英混排标题（如 wekiz「中文歌名 | English Title」）无法仅凭标题定语言，
+    # 需 catalog 分类或人工确认，不自动入池。
+    return None, "", ""
+
+
 def classify_single(
     title: str,
     duration: Optional[float] = None,
     category_hint: Optional[str] = None,
+    description: str = "",
+    language_hint=None,
 ) -> Optional[str]:
-    """把一条视频分类为单曲类别；非单曲/排除项返回 None。
-
-    已有明确分类（如 catalog 快照导入的 category）优先采用；
-    否则按标题特征启发式判断，拿不准的宁可不入池。
-    """
-    if category_hint in ALLOWED_CATEGORIES:
-        return category_hint
-    if category_hint:  # 明确标了其他类别（合集/英韩等）
-        return None
-    title = title or ""
-    if _KOREAN_RE.search(title):  # 英韩双语排除
-        return None
-    if _COMPILATION_RE.search(title):
-        return None
-    if duration is not None and duration > MAX_SINGLE_DURATION_S:
-        return None
-    lowered = title.lower()
-    if "双语" in title or "bilingual" in lowered:
-        return "EN+ZH bilingual single"
-    if "中文版" in title or "国语" in title or "中文儿歌" in title:
-        return "Chinese single"
-    if "英文版" in title or "english version" in lowered:
-        return "English single"
-    cjk = len(_CJK_RE.findall(title))
-    latin = len(_LATIN_RE.findall(title))
-    if cjk and not latin:
-        return "Chinese single"
-    if latin and not cjk:
-        return "English single"
-    # 中英混排标题（如 wekiz「中文歌名 | English Title」）无法仅凭标题定语言，
-    # 需 catalog 分类或人工确认，不自动入池。
-    return None
+    """把一条视频分类为单曲类别；非单曲/排除项返回 None。"""
+    return classify_with_reason(
+        title, duration, category_hint, description, language_hint)[0]
 
 
 def build_pool(
@@ -271,7 +427,11 @@ def build_pool(
     *,
     skip_ids: Iterable[str] = (),
 ) -> list[PoolItem]:
-    """把原始视频 dict 列表过滤成候选池（单曲、非黑名单、去重）。"""
+    """把原始视频 dict 列表过滤成候选池（单曲、非黑名单、去重）。
+
+    语言排除项（韩/日/其他）保留在池中留痕：category 为空、
+    selectable=False、带 exclusion_reason，规划时自动跳过。
+    """
     skip = set(skip_ids)
     pool: list[PoolItem] = []
     seen: set[str] = set()
@@ -285,20 +445,27 @@ def build_pool(
         if is_blacklisted_channel(channel):
             continue
         duration = parse_duration_seconds(v.get("duration"))
-        category = classify_single(v.get("title") or v.get("video_title") or "", duration, v.get("category"))
-        if category is None:
+        title = v.get("title") or v.get("video_title") or ""
+        description = v.get("description") or v.get("video_description") or ""
+        category, detected, reason = classify_with_reason(
+            title, duration, v.get("category"), description,
+            extract_language_hint(v))
+        if category is None and not reason:
             continue
         seen.add(vid)
         pool.append(
             PoolItem(
                 video_id=vid,
-                title=v.get("title") or v.get("video_title") or "",
-                category=category,
+                title=title,
+                category=category or "",
                 duration=duration,
                 channel=channel,
                 channel_id=v.get("channel_id") or "",
                 url=v.get("url") or f"https://www.youtube.com/watch?v={vid}",
                 source=v.get("source") or "monitor",
+                description=description,
+                detected_language=detected,
+                exclusion_reason=reason,
             )
         )
     return pool
@@ -363,13 +530,16 @@ def sync_monitor_pool(state, db_path: Optional[str] = None) -> dict:
     report_authors = []
     totals = {"discovered": 0, "pooled": 0, "blocked_blacklist": 0,
               "skipped_non_single": 0, "unverified": 0,
-              "verified_cc_by": 0, "non_cc_by": 0}
+              "verified_cc_by": 0, "non_cc_by": 0,
+              "excluded_korean": 0, "excluded_other_language": 0,
+              "corrected_stock": 0}
     seen_global: set[str] = set()
     for author in authors:
         entry = {**author, "discovered": 0, "pooled": 0,
                  "blocked_blacklist": 0, "skipped_non_single": 0,
                  "unverified": 0, "verified_cc_by": 0, "non_cc_by": 0,
-                 "excluded_reason": ""}
+                 "excluded_korean": 0, "excluded_other_language": 0,
+                 "corrected_stock": 0, "excluded_reason": ""}
         if author["blacklisted"]:
             entry["excluded_reason"] = "已排除：版权品牌"
         elif not author["enabled"]:
@@ -389,8 +559,14 @@ def sync_monitor_pool(state, db_path: Optional[str] = None) -> dict:
             if not author["enabled"]:
                 continue
             duration = parse_duration_seconds(v.get("duration"))
-            category = classify_single(v.get("video_title") or "", duration)
-            if category is None:
+            description = v.get("description") or v.get("video_description") or ""
+            category, detected, reason = classify_with_reason(
+                v.get("video_title") or "", duration, v.get("category"),
+                description, extract_language_hint(v))
+            if reason:
+                entry["excluded_korean" if detected == "韩语"
+                      else "excluded_other_language"] += 1
+            elif category is None:
                 entry["skipped_non_single"] += 1
             if vid in skip:
                 cc_by = False
@@ -408,10 +584,12 @@ def sync_monitor_pool(state, db_path: Optional[str] = None) -> dict:
             items.append({
                 "video_id": vid, "title": v.get("video_title") or "",
                 "category": category or "",
-                "language": LANG_OF_CATEGORY.get(category or "", ""),
+                "language": detected,
                 "duration": duration, "channel": channel,
                 "channel_id": channel_ids[0] if len(channel_ids) == 1 else "",
                 "source": "monitor", "cc_by": cc_by,
+                "description": description, "exclusion_reason": reason,
+                "force_classification": bool(reason),
             })
         if items:
             state.upsert_pool_items(items)
@@ -428,7 +606,9 @@ def sync_monitor_pool(state, db_path: Optional[str] = None) -> dict:
                  "enabled": True, "last_run_time": "", "blacklisted": False,
                  "discovered": 0, "pooled": 0, "blocked_blacklist": 0,
                  "skipped_non_single": 0, "unverified": 0,
-                 "verified_cc_by": 0, "non_cc_by": 0, "excluded_reason": ""}
+                 "verified_cc_by": 0, "non_cc_by": 0,
+                 "excluded_korean": 0, "excluded_other_language": 0,
+                 "corrected_stock": 0, "excluded_reason": ""}
         items = []
         for v in orphan:
             vid = v.get("video_id") or ""
@@ -441,8 +621,14 @@ def sync_monitor_pool(state, db_path: Optional[str] = None) -> dict:
                 continue
             seen_global.add(vid)
             duration = parse_duration_seconds(v.get("duration"))
-            category = classify_single(v.get("video_title") or "", duration)
-            if category is None:
+            description = v.get("description") or v.get("video_description") or ""
+            category, detected, reason = classify_with_reason(
+                v.get("video_title") or "", duration, v.get("category"),
+                description, extract_language_hint(v))
+            if reason:
+                entry["excluded_korean" if detected == "韩语"
+                      else "excluded_other_language"] += 1
+            elif category is None:
                 entry["skipped_non_single"] += 1
             cc_by = False if vid in skip else (
                 bool(cache[vid]["cc_by"]) if vid in cache else None)
@@ -450,15 +636,38 @@ def sync_monitor_pool(state, db_path: Optional[str] = None) -> dict:
                   "verified_cc_by" if cc_by else "non_cc_by"] += 1
             items.append({"video_id": vid, "title": v.get("video_title") or "",
                           "category": category or "",
-                          "language": LANG_OF_CATEGORY.get(category or "", ""),
+                          "language": detected,
                           "duration": duration, "channel": channel,
-                          "channel_id": "", "source": "monitor", "cc_by": cc_by})
+                          "channel_id": "", "source": "monitor", "cc_by": cc_by,
+                          "description": description,
+                          "exclusion_reason": reason,
+                          "force_classification": bool(reason)})
         if items:
             state.upsert_pool_items(items)
         entry["pooled"] = len(items)
         for k in totals:
             totals[k] += entry[k]
         report_authors.append(entry)
+
+    # 存量修正：已入池误归英文/中文的（不在本次监控历史里也算），
+    # 按标题/简介重新判定并强制改类；已用/核验状态保留。
+    if hasattr(state, "get_pool_items"):
+        fixes = []
+        for row in state.get_pool_items():
+            excluded = detect_language_exclusion(
+                row.get("title") or "", row.get("description") or "")
+            if not excluded:
+                continue
+            label, reason = excluded
+            if not row.get("category") and row.get("language") == label \
+                    and row.get("exclusion_reason") == reason:
+                continue
+            fixes.append({**row, "category": "", "language": label,
+                          "exclusion_reason": reason,
+                          "force_classification": True})
+        if fixes:
+            state.upsert_pool_items(fixes)
+            totals["corrected_stock"] += len(fixes)
 
     if hasattr(state, "refresh_used_markers"):
         state.refresh_used_markers()

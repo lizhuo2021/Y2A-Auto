@@ -26,7 +26,7 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Callable, Optional, Protocol
 
-from .catalog import LANG_OF_CATEGORY
+from .catalog import LANG_OF_CATEGORY, detect_language_exclusion
 from .metadata import build_metadata, build_stem, posting_info_text
 from .planner import validate_plan_language
 
@@ -284,7 +284,15 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
     # 语言不混排校验（有 category 时按 category 定语言）
     class _I:
         def __init__(self, d):
-            self.language = LANG_OF_CATEGORY.get(d.get("category"), request.language)
+            self.video_id = d.get("video_id") or d.get("id", "")
+            excluded = detect_language_exclusion(
+                d.get("title") or d.get("name") or "",
+                d.get("description") or "")
+            self.exclusion_reason = d.get("exclusion_reason") or (
+                excluded[1] if excluded else "")
+            self.category = "" if self.exclusion_reason else d.get("category", "")
+            self.language = excluded[0] if excluded else LANG_OF_CATEGORY.get(
+                d.get("category"), request.language)
     language = validate_plan_language([_I(i) for i in items])
     if language != request.language:
         raise BuildError(f"期语言不一致：编排为{language}，请求为{request.language}")

@@ -12,6 +12,8 @@ from .catalog import (
     Author,
     PoolItem,
     classify_single,
+    classify_with_reason,
+    detect_language_exclusion,
     get_author_pool,
     is_blacklisted_channel,
 )
@@ -31,6 +33,8 @@ __all__ = [
     "Author",
     "PoolItem",
     "classify_single",
+    "classify_with_reason",
+    "detect_language_exclusion",
     "get_author_pool",
     "is_blacklisted_channel",
     "build_metadata",

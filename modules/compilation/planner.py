@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Iterable, Optional
 
-from .catalog import LANG_OF_CATEGORY, PoolItem
+from .catalog import ALLOWED_CATEGORIES, LANG_OF_CATEGORY, PoolItem
 
 # zhuo 2026-12-20 定：每期约 30 分钟（15 首左右），28~33 分钟窗口
 TARGET_S = 30 * 60
@@ -31,6 +31,14 @@ def validate_plan_language(items: Iterable[PoolItem]) -> str:
     items = list(items)
     if not items:
         raise ValueError("空计划：没有歌曲")
+    bad = [i for i in items if getattr(i, "exclusion_reason", "")
+           or (hasattr(i, "category")
+               and getattr(i, "category", None) not in ALLOWED_CATEGORIES)]
+    if bad:
+        raise MixedLanguageError(
+            "含语言排除/未分类歌曲，拒绝合成: "
+            + ", ".join(f"{getattr(i, 'video_id', '?')}({getattr(i, 'exclusion_reason', '') or i.language})"
+                        for i in bad))
     langs = {i.language for i in items}
     if len(langs) != 1:
         raise MixedLanguageError(
@@ -63,6 +71,9 @@ def plan_episode(
         if item.video_id in used or item.video_id in skip:
             continue
         if item.cc_by is False:
+            continue
+        if getattr(item, "exclusion_reason", "") \
+                or item.category not in ALLOWED_CATEGORIES:
             continue
         if ep_lang is not None and item.language != ep_lang:
             continue
@@ -118,6 +129,8 @@ def estimate_remaining(
         i
         for i in pool
         if i.video_id not in used and i.video_id not in skip and i.cc_by is not False
+        and not getattr(i, "exclusion_reason", "")
+        and i.category in ALLOWED_CATEGORIES
     ]
     by_language: dict[str, dict] = {}
     for lang in ("中文", "英文"):

@@ -120,7 +120,9 @@
           ${(item.used || item.selectable === false) && !checked ? 'disabled' : ''}>
         <span class="flex-grow-1">${item.title}<br>
         <small class="text-muted">${item.channel || ''} · ${item.language || '未分类'} · ${fmtDur(item.duration || 0)}
-        ${item.used ? '· 已用' : ''}${unclassified ? '· 非单曲/待确认，不可选' : ''}</small></span>${cc}`;
+        ${item.used ? '· 已用' : ''}${item.exclusion_reason
+          ? `· <span class="text-danger">${item.exclusion_reason}，不可选</span>`
+          : unclassified ? '· 非单曲/待确认，不可选' : ''}</small></span>${cc}`;
       if (item.cc_by === null || item.cc_by === undefined) {
         const vb = document.createElement('button');
         vb.type = 'button';
@@ -151,13 +153,21 @@
       else if (!a.enabled) badge = '<span class="badge bg-secondary">已停用</span>';
       else badge = `<span class="badge bg-success">入池 ${a.pooled} 首</span>`;
       const extra = a.blacklisted || !a.enabled ? ''
-        : ` · 发现 ${a.discovered} · 未核验 ${a.unverified} · 非单曲 ${a.skipped_non_single}`;
+        : ` · 发现 ${a.discovered} · 未核验 ${a.unverified} · 非单曲 ${a.skipped_non_single}`
+          + (a.excluded_korean ? ` · 含韩语已排除 ${a.excluded_korean}` : '')
+          + (a.excluded_other_language ? ` · 其他语言已排除 ${a.excluded_other_language}` : '');
       return `<div class="d-flex justify-content-between border-bottom py-1">
         <span><strong>${a.name || '未命名监控'}</strong>
         <small class="text-muted">${ids}</small>${extra}</span>${badge}</div>`;
     }).join('');
     box.innerHTML = `<div class="text-muted mb-1">监控作者同步 · 最近同步 ${report.last_sync_at || '-'}`
-      + ` · 入池 ${report.totals?.pooled ?? 0} · 黑名单拦截 ${report.totals?.blocked_blacklist ?? 0}</div>${rows}`;
+      + ` · 入池 ${report.totals?.pooled ?? 0} · 黑名单拦截 ${report.totals?.blocked_blacklist ?? 0}`
+      + ` · 含韩语已排除 ${report.totals?.excluded_korean ?? 0}`
+      + (report.totals?.excluded_other_language
+        ? ` · 其他语言已排除 ${report.totals.excluded_other_language}` : '')
+      + (report.totals?.corrected_stock
+        ? ` · 存量误归已修正 ${report.totals.corrected_stock}` : '')
+      + `</div>${rows}`;
   }
 
   async function verifyItem(item) {
