@@ -306,6 +306,34 @@
       + (m.spin ? '<span class="spinner-border" role="status" aria-hidden="true"></span>' : '')
       + `${esc(m.label)}</span>`;
   };
+  // 真实进度条：building 显示百分比+阶段详情；超阈值无更新提示可能卡住
+  const progressHtml = (ep) => {
+    const prog = ep.progress || {};
+    if (ep.status !== 'building' && ep.status !== 'uploading'
+        && !(ep.status === 'failed' && prog.percent)) return '';
+    const percent = Math.max(0, Math.min(100, Number(prog.percent) || 0));
+    const detail = prog.detail || prog.stage_label || '合成中';
+    const barCls = ep.status === 'failed' ? 'bg-danger'
+      : (prog.stalled ? 'bg-warning' : 'bg-primary progress-bar-striped progress-bar-animated');
+    let html = `<span class="comp-progress d-block">
+      <span class="progress" role="progressbar" aria-valuenow="${percent.toFixed(0)}"
+        aria-valuemin="0" aria-valuemax="100">
+        <span class="progress-bar ${barCls}" style="width:${percent}%"></span></span>
+      <span class="comp-progress-text">${percent.toFixed(0)}% · ${esc(detail)}</span>`;
+    if (prog.stalled) {
+      const mins = Math.max(1, Math.round((prog.stall_seconds || 0) / 60));
+      html += `<span class="comp-progress-stalled">⚠ 已 ${mins} 分钟无进度更新，`
+        + `可能卡住（最后阶段：${esc(detail)}）</span>`;
+    }
+    return html + '</span>';
+  };
+  const renderDetailProgress = (ep) => {
+    const box = $('detailProgress');
+    if (!box) return;
+    const html = ep ? progressHtml(ep) : '';
+    box.innerHTML = html;
+    box.classList.toggle('d-none', !html);
+  };
   const coverPlaceholder = '<span class="comp-cover-empty"><i class="bi bi-image"></i>无封面</span>';
 
   async function loadEpisodes() {
@@ -315,13 +343,15 @@
     let building = false;
     data.episodes.forEach((ep) => {
       if (ep.status === 'building') building = true;
+      if (detailEpisode === ep.episode) renderDetailProgress(ep);
       const tr = document.createElement('tr');
       const pending = ep.language === '英文' && ep.subtitle_status === 'pending';
       tr.innerHTML = `<td class="comp-ep-no">第${ep.episode}期</td>
         <td class="comp-ep-nowrap"><span class="comp-ep-lang">${esc(ep.language || '-')}</span></td>
         <td><span class="comp-ep-title">${esc(ep.title || '')}</span>
         ${pending ? '<span class="comp-ep-sub"><span class="badge bg-warning text-dark">中文字幕未完成，禁止投稿</span></span>' : ''}
-        ${ep.error_message ? `<span class="comp-ep-sub text-danger">${esc(ep.error_message)}</span>` : ''}</td>
+        ${ep.error_message ? `<span class="comp-ep-sub text-danger">${esc(ep.error_message)}</span>` : ''}
+        ${progressHtml(ep)}</td>
         <td class="comp-ep-nowrap">${epStatusBadge(ep.status)}${ep.bvid ? `<span class="comp-ep-bvid">${esc(ep.bvid)}</span>` : ''}</td>
         <td>${ep.output_dir ? `<img class="comp-cover-thumb" src="/compilation/api/episodes/${ep.episode}/cover/horizontal" alt="第${ep.episode}期横版封面" loading="lazy">` : coverPlaceholder}</td>`;
       const coverImg = tr.querySelector('.comp-cover-thumb');
@@ -411,7 +441,7 @@
     if (building && !pollTimer) {
       pollTimer = setInterval(async () => {
         await loadEpisodes();
-      }, 5000);
+      }, 3000);
     } else if (!building && pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;
@@ -438,6 +468,7 @@
       $('episodeDetailBox').classList.remove('d-none');
       $('detailTitle').textContent = `第${epNo}期详情/编辑（${ep.language}）`;
       $('detailStatus').textContent = epStatusMeta(ep.status).label + (ep.bvid ? ` · ${ep.bvid}` : '');
+      renderDetailProgress(ep);
       $('detailReadonlyAlert').classList.toggle('d-none', ep.status !== 'published');
       $('metaTitle').value = meta.title || '';
       $('metaPartition').value = meta.partition_id ?? '';

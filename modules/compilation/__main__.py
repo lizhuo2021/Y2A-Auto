@@ -101,11 +101,23 @@ def main(argv=None) -> int:
                   "duration": i.duration, "category": i.category} for i in plan["items"]]
         state.upsert_episode({"episode": ep_no, "language": plan["language"],
                               "status": "building", "items": items})
-        result = build_episode(BuildRequest(
-            episode_no=ep_no, language=plan["language"], items=items,
-            output_root=args.output_root,
-        ), deps=BuildDeps(subtitle_processor=EnglishSubtitleProcessor(
-            task_id=f"compilation-ep{ep_no}")))
+        state.set_progress(ep_no, "queued", 0, "排队等待合成")
+
+        def _progress(stage, percent, detail=""):
+            state.set_progress(ep_no, stage, percent, detail)
+            print(f"[{percent:5.1f}%] {detail}", flush=True)
+
+        try:
+            result = build_episode(BuildRequest(
+                episode_no=ep_no, language=plan["language"], items=items,
+                output_root=args.output_root, progress_callback=_progress,
+            ), deps=BuildDeps(subtitle_processor=EnglishSubtitleProcessor(
+                task_id=f"compilation-ep{ep_no}")))
+        except Exception as e:
+            state.update_episode_fields(ep_no, status="failed",
+                                        error_message=str(e))
+            state.set_progress(ep_no, "failed", 0, f"合成失败：{e}")
+            raise
         state.upsert_episode({"episode": ep_no, "language": plan["language"],
                               "status": "built", "title": title,
                               "total_duration": result.total_duration,

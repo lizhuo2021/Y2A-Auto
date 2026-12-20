@@ -14,6 +14,8 @@ import sqlite3
 from datetime import datetime
 from typing import Iterable, Optional
 
+from .progress import make_progress, parse_progress_json
+
 EPISODE_STATUSES = ("planned", "building", "built", "uploading", "published", "failed")
 # 占用歌曲、防重复的状态
 OCCUPYING_STATUSES = ("planned", "building", "built", "uploading", "published")
@@ -118,7 +120,7 @@ class CompilationState:
         c.commit()
         # 阶段3页面需要：字幕状态与失败原因（旧库补列）
         cols = {r[1] for r in c.execute("PRAGMA table_info(compilation_episodes)")}
-        for col in ("subtitle_status", "error_message", "metadata_json"):
+        for col in ("subtitle_status", "error_message", "metadata_json", "progress_json"):
             if col not in cols:
                 c.execute(f"ALTER TABLE compilation_episodes ADD COLUMN {col} TEXT DEFAULT ''")
         # 语言判定原因/简介（韩语误归修正与页面展示）
@@ -167,6 +169,12 @@ class CompilationState:
                 "UPDATE compilation_episodes SET subtitle_status=?, error_message=? WHERE episode=?",
                 (episode.get("subtitle_status", ""), episode.get("error_message", ""), ep_no),
             )
+        if episode.get("progress") is not None:
+            prog = episode["progress"]
+            self._conn.execute(
+                "UPDATE compilation_episodes SET progress_json=? WHERE episode=?",
+                (json.dumps(prog, ensure_ascii=False) if isinstance(prog, dict) else str(prog),
+                 ep_no))
         items = episode.get("items") or []
         if items:
             self._conn.execute(
@@ -202,6 +210,7 @@ class CompilationState:
                 "SELECT * FROM compilation_tracks WHERE episode = ? ORDER BY position",
                 (ep["episode"],),
             ).fetchall()
+            ep["progress"] = parse_progress_json(ep.get("progress_json"))
             ep["items"] = [dict(t) for t in tracks]
             ep["video_ids"] = [t["video_id"] for t in ep["items"]]
             episodes.append(ep)
@@ -226,6 +235,48 @@ class CompilationState:
             (bvid, _now_iso(), _now_iso(), int(episode_no)),
         )
         self._conn.commit()
+
+    def set_progress(self, episode_no: int, stage: str, percent,
+                     detail: str = "") -> dict:
+        """写真实进度（stage/percent/detail/updated_at），页面轮询读取。"""
+        prog = make_progress(stage, percent, detail)
+        self._conn.execute(
+            "UPDATE compilation_episodes SET progress_json=?, updated_at=? "
+            "WHERE episode=?",
+            (json.dumps(prog, ensure_ascii=False), prog["updated_at"],
+             int(episode_no)))
+        self._conn.commit()
+        return prog
+
+    def recover_stale_building(self, active_episodes=()) -> list[int]:
+        """容器重启后 building 残留恢复：无活跃构建线程的 building 标 failed。
+
+        启动时调用（新进程 _jobs 为空）；active_episodes 内的不碰，
+        避免同进程重复注册 Blueprint 时误杀正在合成的期。
+        标 failed 后可载入编排/重新合成（曲目仍占用，不会重复选歌）。
+        """
+        active = {int(e) for e in (active_episodes or ())}
+        rows = self._conn.execute(
+            "SELECT episode, progress_json FROM compilation_episodes "
+            "WHERE status='building'").fetchall()
+        recovered = []
+        for row in rows:
+            ep_no = int(row["episode"])
+            if ep_no in active:
+                continue
+            prog = parse_progress_json(row["progress_json"])
+            last = prog.get("detail") or prog.get("stage_label") or prog.get("stage") or "未知阶段"
+            msg = f"合成中断（服务重启或进程退出），最后进度：{last}，可重新合成"
+            failed = make_progress("failed", prog.get("percent") or 0, msg)
+            self._conn.execute(
+                "UPDATE compilation_episodes SET status='failed', "
+                "error_message=?, progress_json=?, updated_at=? WHERE episode=?",
+                (msg, json.dumps(failed, ensure_ascii=False),
+                 failed["updated_at"], ep_no))
+            recovered.append(ep_no)
+        if recovered:
+            self._conn.commit()
+        return recovered
 
     def used_video_ids(self) -> set[str]:
         placeholders = ",".join("?" * len(OCCUPYING_STATUSES))
@@ -262,7 +313,7 @@ class CompilationState:
     def update_episode_fields(self, episode_no: int, **fields) -> None:
         allowed = {"title", "bvid", "status", "subtitle_status", "error_message",
                    "output_dir", "video_path", "metadata_json", "published_at",
-                   "total_duration", "language"}
+                   "total_duration", "language", "progress_json"}
         sets = {k: v for k, v in fields.items() if k in allowed}
         if not sets:
             return

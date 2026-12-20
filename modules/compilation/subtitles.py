@@ -73,16 +73,24 @@ class EnglishSubtitleProcessor:
         return bool(translator.translate_file(src, dst))
 
     def __call__(self, items: list[dict], downloads: list[dict],
-                 work_dir: str) -> Optional[str]:
+                 work_dir: str, progress_callback=None) -> Optional[str]:
+        """progress_callback(percent 0-100, detail)：逐首翻译上报。"""
         from .builder import BuildError, merge_srt_with_offsets
 
-        parts: list[tuple[str, float]] = []
+        def report(percent, detail):
+            if progress_callback:
+                try:
+                    progress_callback(percent, detail)
+                except Exception:
+                    logger.debug("字幕进度上报失败", exc_info=True)
+
+        parts: list[tuple[str, float, dict]] = []
         missing: list[str] = []
         offset = 0.0
         for item, dl in zip(items, downloads):
             srt = pick_english_srt(dl.get("subtitles_paths"))
             if srt:
-                parts.append((srt, offset))
+                parts.append((srt, offset, item))
             else:
                 missing.append(item.get("video_id") or item.get("name") or "?")
             offset += float(item.get("duration") or 0)
@@ -101,16 +109,33 @@ class EnglishSubtitleProcessor:
         os.makedirs(work_dir, exist_ok=True)
         en_path = os.path.join(work_dir, "subtitles-en.srt")
         zh_path = os.path.join(work_dir, "subtitles-zh.srt")
-        merged = merge_srt_with_offsets(parts)
+        merged = merge_srt_with_offsets([(p, o) for p, o, _ in parts])
         if "-->" not in merged:
             raise BuildError("英文字幕合并后为空（字幕文件无有效条目）")
         with open(en_path, "w", encoding="utf-8") as f:
             f.write(merged)
 
-        if not self._translate(en_path, zh_path):
-            raise BuildError("字幕翻译失败（subtitle_translator 返回 False），见日志")
-        if not os.path.exists(zh_path) or os.path.getsize(zh_path) == 0:
+        # 逐首翻译（每首完成上报进度，长翻译不再像卡死）；译文按偏移合并
+        zh_parts: list[tuple[str, float]] = []
+        for idx, (srt, offset, item) in enumerate(parts):
+            name = item.get("name") or item.get("title") or item.get("video_id", "")
+            report(idx / len(parts) * 100,
+                   f"翻译字幕第{idx + 1}/{len(parts)}首 {name}")
+            part_zh = os.path.join(work_dir, f"subtitles-zh-part{idx + 1}.srt")
+            if not self._translate(srt, part_zh):
+                raise BuildError(
+                    f"字幕翻译失败（第{idx + 1}首 {name}，"
+                    "subtitle_translator 返回 False），见日志")
+            if not os.path.exists(part_zh) or os.path.getsize(part_zh) == 0:
+                raise BuildError(f"字幕翻译无产物（第{idx + 1}首 {name}）")
+            zh_parts.append((part_zh, offset))
+            report((idx + 1) / len(parts) * 100,
+                   f"已翻译字幕 {idx + 1}/{len(parts)} 首")
+        with open(zh_path, "w", encoding="utf-8") as f:
+            f.write(merge_srt_with_offsets(zh_parts))
+        if os.path.getsize(zh_path) == 0:
             raise BuildError("字幕翻译无产物")
+        self.last_report["translated_tracks"] = len(zh_parts)
         text = open(zh_path, encoding="utf-8", errors="replace").read()
         if not re.search(r"[\u4e00-\u9fff]", text):
             raise BuildError("译文字幕不含中文，判定翻译失败")

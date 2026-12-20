@@ -17,18 +17,22 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import os
 import re
 import shutil
 import subprocess
+import tempfile
+import threading
 from dataclasses import dataclass, field
 from typing import Callable, Optional, Protocol
 
 from .catalog import LANG_OF_CATEGORY, detect_language_exclusion
 from .metadata import build_metadata, build_stem, posting_info_text
 from .planner import validate_plan_language
+from .progress import FfmpegProgressParser, clamp_percent
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +54,8 @@ class BuildRequest:
     author: str = "wekiz song"
     brand: str = "wekiz"
     extra: dict = field(default_factory=dict)
+    # 真实进度回调 (stage, percent 0-100, detail)；routes 写 DB 供页面轮询
+    progress_callback: Optional[Callable[[str, float, str], None]] = None
 
     def normalized_items(self) -> list[dict]:
         if self.items:
@@ -88,6 +94,44 @@ class BuildDeps:
     prober: Optional[Callable[[str], float]] = None  # 路径 -> 时长秒
     cover_maker: Optional[Callable[[str, str, str], None]] = None  # (视频, 横版路径, 竖版路径)
     subtitle_processor: Optional[SubtitleProcessor] = None
+    progress_callback: Optional[Callable[[str, float, str], None]] = None
+
+
+# ---------------------------------------------------------------- 进度上报
+
+# 整期进度权重：核验 0-5（routes 上报），其余阶段在此映射
+_WEIGHTS = {
+    # language: (download, subtitle, merge) 各阶段 (起, 止)
+    "英文": {"download": (5, 35), "subtitle": (35, 50), "merge": (50, 95)},
+    "中文": {"download": (5, 45), "subtitle": (45, 45), "merge": (45, 95)},
+}
+
+
+def _report(cb, stage: str, percent: float, detail: str = "") -> None:
+    if cb is None:
+        return
+    try:
+        cb(stage, clamp_percent(percent), detail)
+    except Exception:  # 进度上报失败不阻断合成
+        logger.debug("进度上报失败", exc_info=True)
+
+
+def _stage_percent(language: str, stage: str, local_percent: float) -> float:
+    lo, hi = _WEIGHTS.get(language, _WEIGHTS["中文"])[stage]
+    return lo + (hi - lo) * clamp_percent(local_percent) / 100
+
+
+def _call_with_progress(fn, args: tuple, progress_cb):
+    """依赖函数支持多一个进度回调参数就传，不支持按旧签名调用（单测假件兼容）。"""
+    try:
+        params = list(inspect.signature(fn).parameters.values())
+    except (TypeError, ValueError):
+        return fn(*args)
+    positional = [q for q in params if q.kind in
+                  (q.POSITIONAL_ONLY, q.POSITIONAL_OR_KEYWORD)]
+    if any(q.kind == q.VAR_POSITIONAL for q in params) or len(positional) > len(args):
+        return fn(*args, progress_cb)
+    return fn(*args)
 
 
 # ---------------------------------------------------------------- 真实实现
@@ -101,8 +145,11 @@ def _load_config() -> dict:
         return {}
 
 
-def default_downloader(item: dict) -> dict:
-    """复用 youtube_handler 下载单曲（cookies/代理/画质沿用 config）。"""
+def default_downloader(item: dict, progress_callback=None) -> dict:
+    """复用 youtube_handler 下载单曲（cookies/代理/画质沿用 config）。
+
+    progress_callback(percent 0-100) 来自 yt-dlp [download] 百分比。
+    """
     from ..youtube_handler import download_video_data
 
     vid = item["video_id"]
@@ -111,6 +158,8 @@ def default_downloader(item: dict) -> dict:
         f"https://www.youtube.com/watch?v={vid}",
         task_id=f"compilation-{vid}",
         cookies_file_path=config.get("YOUTUBE_COOKIES_PATH") or None,
+        progress_callback=(lambda info: progress_callback(
+            info.get("percent") or 0)) if progress_callback else None,
     )
     if not ok or not isinstance(result, dict) or not result.get("video_path"):
         raise BuildError(f"下载失败 {vid}: {result}")
@@ -143,8 +192,13 @@ def probe_duration(path: str) -> float:
         return 0.0
 
 
-def merge_videos(inputs: list[str], output: str, subtitle_srt: Optional[str] = None) -> None:
-    """ffmpeg 合并：统一 1920x1080（16:9 不变形，黑边填充）、30fps、H.264/AAC，顺序=输入顺序。"""
+def merge_videos(inputs: list[str], output: str, subtitle_srt: Optional[str] = None,
+                 progress_callback=None, total_duration: float = 0) -> None:
+    """ffmpeg 合并：统一 1920x1080（16:9 不变形，黑边填充）、30fps、H.264/AAC，顺序=输入顺序。
+
+    progress_callback(percent 0-100) 来自 ffmpeg -progress 的 out_time/总时长；
+    带 subtitle_srt 时同一次编码完成烧录，进度即烧录进度。
+    """
     ffmpeg = _ffmpeg()
     cmd = [ffmpeg, "-y"]
     for p in inputs:
@@ -173,10 +227,35 @@ def merge_videos(inputs: list[str], output: str, subtitle_srt: Optional[str] = N
         vmap = "[vout]"
     cmd += ["-filter_complex", graph, "-map", vmap, "-map", "[aout]",
             "-c:v", "libx264", "-preset", "medium", "-crf", "20",
-            "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", output]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=7200)
-    if res.returncode != 0 or not os.path.exists(output):
-        raise BuildError(f"ffmpeg 合并失败: {(res.stderr or '')[-800:]}")
+            "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
+            "-progress", "pipe:1", "-nostats", output]
+    if not total_duration:
+        total_duration = sum(probe_duration(p) for p in inputs)
+    parser = FfmpegProgressParser(total_duration)
+    # stderr 落临时文件，避免管道塞满死锁；stdout 逐行解析 -progress
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as err_f:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err_f,
+                                text=True, encoding="utf-8", errors="replace")
+        killer = threading.Timer(7200, proc.kill)
+        killer.daemon = True
+        killer.start()
+        try:
+            for line in proc.stdout:
+                percent = parser.feed(line)
+                if percent is not None and progress_callback:
+                    try:
+                        progress_callback(percent)
+                    except Exception:
+                        logger.debug("ffmpeg 进度上报失败", exc_info=True)
+            proc.wait()
+        finally:
+            killer.cancel()
+            if proc.stdout:
+                proc.stdout.close()
+        err_f.seek(0)
+        stderr = err_f.read()
+    if proc.returncode != 0 or not os.path.exists(output):
+        raise BuildError(f"ffmpeg 合并失败: {(stderr or '')[-800:]}")
 
 
 def make_placeholder_covers(video_path: str, cover_path: str, cover_vertical_path: str) -> None:
@@ -299,10 +378,22 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
 
     downloader = deps.downloader or default_downloader
     prober = deps.prober or probe_duration
+    cb = deps.progress_callback or request.progress_callback
+    n = len(items)
 
     downloads = []
-    for item in items:
-        dl = downloader(item)
+    for idx, item in enumerate(items):
+        name = item.get("name") or item.get("title") or item.get("video_id", "")
+        detail = f"下载第{idx + 1}/{n}首 {name}"
+        _report(cb, "download",
+                _stage_percent(language, "download", idx / n * 100), detail)
+
+        def _dl_progress(percent, idx=idx, detail=detail):
+            _report(cb, "download", _stage_percent(
+                language, "download", (idx + clamp_percent(percent) / 100) / n * 100),
+                detail)
+
+        dl = _call_with_progress(downloader, (item,), _dl_progress)
         if not dl.get("video_path") or not os.path.exists(dl["video_path"]):
             raise BuildError(f"下载产物不存在 {item.get('video_id')}: {dl}")
         downloads.append(dl)
@@ -310,6 +401,9 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
         actual = prober(dl["video_path"]) or float(item.get("duration") or 0)
         item["duration"] = actual
         item.setdefault("name", item.get("title") or item.get("video_id", ""))
+        _report(cb, "download",
+                _stage_percent(language, "download", (idx + 1) / n * 100),
+                f"已下载 {idx + 1}/{n} 首")
 
     total = sum(float(i["duration"]) for i in items)
     stem = build_stem(language, total, request.episode_no, request.brand)
@@ -325,7 +419,15 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
     if language == "英文":
         subtitle_status = "pending"
         if deps.subtitle_processor is not None:
-            subtitle_srt = deps.subtitle_processor(items, downloads, work_dir)
+            _report(cb, "subtitle", _stage_percent(language, "subtitle", 0),
+                    "准备字幕翻译")
+
+            def _sub_progress(percent, detail="翻译字幕"):
+                _report(cb, "subtitle",
+                        _stage_percent(language, "subtitle", percent), detail)
+
+            subtitle_srt = _call_with_progress(
+                deps.subtitle_processor, (items, downloads, work_dir), _sub_progress)
             subtitle_report = dict(getattr(deps.subtitle_processor, "last_report", {}) or {})
             if subtitle_srt and os.path.exists(subtitle_srt):
                 subtitle_status = "done"
@@ -334,17 +436,29 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
 
     video_path = os.path.join(output_dir, f"{stem}.mp4")
     inputs = [d["video_path"] for d in downloads]
+    merge_stage = "merge_burn" if subtitle_srt else "merge"
+    merge_detail = ("合并并烧录中文字幕" if subtitle_srt else "合并视频")
+    _report(cb, merge_stage, _stage_percent(language, "merge", 0), merge_detail)
+
+    def _merge_progress(percent):
+        _report(cb, merge_stage, _stage_percent(language, "merge", percent),
+                f"{merge_detail} {clamp_percent(percent):.0f}%")
+
     if deps.merger is not None:
-        deps.merger(inputs, video_path)
+        _call_with_progress(deps.merger, (inputs, video_path), _merge_progress)
     else:
-        merge_videos(inputs, video_path, subtitle_srt=subtitle_srt)
+        merge_videos(inputs, video_path, subtitle_srt=subtitle_srt,
+                     progress_callback=_merge_progress, total_duration=total)
+    _report(cb, merge_stage, _stage_percent(language, "merge", 100), "合并完成")
     if not os.path.exists(video_path):
         raise BuildError(f"合成产物不存在: {video_path}")
 
+    _report(cb, "finalize", 96, "生成封面")
     cover_path = os.path.join(output_dir, f"{stem}-横版封面.jpg")
     cover_vertical_path = os.path.join(output_dir, f"{stem}-竖版封面.jpg")
     (deps.cover_maker or make_placeholder_covers)(video_path, cover_path, cover_vertical_path)
 
+    _report(cb, "finalize", 98, "生成投稿信息")
     meta = build_metadata(
         episode_no=request.episode_no, language=language, items=items,
         author=request.author, brand=request.brand,
@@ -366,6 +480,7 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
     with open(posting_info_path, "w", encoding="utf-8") as f:
         f.write(posting_info_text(meta))
 
+    _report(cb, "done", 100, "合成完成")
     return BuildResult(
         episode_no=request.episode_no, output_dir=output_dir,
         video_path=video_path, cover_path=cover_path,

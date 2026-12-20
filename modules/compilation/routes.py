@@ -19,6 +19,7 @@ import os
 import re
 import sqlite3
 import threading
+import time
 from functools import wraps
 from typing import Callable, Optional
 
@@ -33,6 +34,7 @@ from .catalog import (ALLOWED_CATEGORIES, build_pool,
                       get_monitor_videos, sync_monitor_pool, verify_license)
 from .cover import COVER_SIZES, CoverSizeError, validate_cover_size
 from .metadata import build_metadata, build_title, posting_info_text, validate_metadata_edit
+from .progress import annotate_stall
 from .planner import MixedLanguageError, next_episode_number, plan_episode, validate_plan_language
 from .state import CompilationState
 from .task_sync import sync_episode_task
@@ -111,6 +113,22 @@ def create_compilation_blueprint(
     guard = login_required or _default_login_required
     make_state = state_factory or (lambda: CompilationState())
 
+    # 容器重启残留恢复：新进程无构建线程，building 一律是中断残留，标 failed 可重试
+    try:
+        _boot_state = make_state()
+        try:
+            with _jobs_lock:
+                _active = [no for no, j in _jobs.items()
+                           if j.get("status") == "building"]
+            for _ep_no in _boot_state.recover_stale_building(_active):
+                _ep = _boot_state.get_episode(_ep_no)
+                if _ep:
+                    sync_episode_task(_ep, tasks_db_path)
+        finally:
+            _boot_state.close()
+    except Exception:
+        pass
+
     def load_pool(state, sync_report: Optional[dict] = None) -> list[dict]:
         if pool_loader is not None:
             return [_item_dict(i) for i in pool_loader(state)]
@@ -178,6 +196,9 @@ def create_compilation_blueprint(
         ep["can_publish"] = (
             ep.get("status") == "built" and ep.get("subtitle_status") != "pending"
         )
+        ep["progress"] = annotate_stall(ep.get("progress") or {},
+                                        ep.get("status") or "")
+        ep.pop("progress_json", None)
         with _jobs_lock:
             job = _jobs.get(int(ep["episode"]))
         if job:
@@ -500,10 +521,37 @@ def create_compilation_blueprint(
             state.close()
 
     # ---------------- API：合成 / 投稿 ----------------
+    def _progress_reporter(state, ep_no: int):
+        """进度回调：节流写 DB（阶段/详情变化、百分比动 ≥0.5、或 5 秒一写），
+        同步任务列表百分比。updated_at 随写更新，卡死判定以此为准。"""
+        last = {"stage": None, "detail": None, "percent": -1.0, "at": 0.0}
+
+        def report(stage, percent, detail=""):
+            now = time.monotonic()
+            if (stage == last["stage"] and detail == last["detail"]
+                    and abs(percent - last["percent"]) < 0.5
+                    and now - last["at"] < 5):
+                return
+            last.update(stage=stage, detail=detail, percent=percent, at=now)
+            try:
+                state.set_progress(ep_no, stage, percent, detail)
+                sync_task(state, ep_no)
+                with _jobs_lock:
+                    if ep_no in _jobs:
+                        _jobs[ep_no]["progress"] = {
+                            "stage": stage, "percent": percent, "detail": detail}
+            except Exception:
+                pass
+
+        return report
+
     def _run_build(ep_no: int):
         state = make_state()
         try:
             ep = state.get_episode(ep_no)
+            if ep is None:
+                raise RuntimeError(f"第{ep_no}期不存在")
+            report = _progress_reporter(state, ep_no)
             items = [{"video_id": t["video_id"], "name": t["title"], "title": t["title"],
                       "duration": t["duration"], "category": t["category"]}
                      for t in ep["items"]]
@@ -514,7 +562,9 @@ def create_compilation_blueprint(
             if unverified and build_runner is None:
                 fetcher = make_license_fetcher()
                 cache = state.license_cache()
-                for i in unverified:
+                for vi, i in enumerate(unverified):
+                    report("verify", vi / len(unverified) * 5,
+                           f"核验 CC BY 授权 {vi + 1}/{len(unverified)}")
                     info = verify_license(
                         i["video_id"], fetcher, cache,
                         expected_channel=pool[i["video_id"]].get("channel") or None)
@@ -527,8 +577,9 @@ def create_compilation_blueprint(
                 lambda req: build_episode(req, deps=BuildDeps(
                     subtitle_processor=EnglishSubtitleProcessor(
                         task_id=f"compilation-ep{ep_no}"))))
+            report("download", 5, "开始下载")
             result = runner(BuildRequest(episode_no=ep_no, language=ep["language"],
-                                         items=items))
+                                         items=items, progress_callback=report))
             if ep.get("metadata_json"):
                 # 人工编辑过的元数据在重合成后写回成品文件
                 _, merged = _metadata_for(state, ep_no)
@@ -543,18 +594,26 @@ def create_compilation_blueprint(
                 "subtitle_status": result.subtitle_status, "error_message": "",
                 "items": items,
             })
+            report("done", 100, "合成完成")
             sync_task(state, ep_no)
             with _jobs_lock:
                 _jobs[ep_no] = {"status": "built", "output_dir": result.output_dir}
-        except Exception as e:  # noqa: BLE001 页面要看到失败原因
+        except Exception as e:  # noqa: BLE001 页面要看到失败原因，绝不永久 building
             try:
                 ep = state.get_episode(ep_no)
                 if ep:
+                    percent = (ep.get("progress") or {}).get("percent") or 0
                     state.upsert_episode({**ep, "status": "failed",
                                           "error_message": str(e),
                                           "items": ep["items"]})
+                    state.set_progress(ep_no, "failed", percent,
+                                       f"合成失败：{e}")
             except Exception:
-                pass
+                try:  # upsert 失败也要把状态落 failed
+                    state.update_episode_fields(
+                        ep_no, status="failed", error_message=str(e))
+                except Exception:
+                    pass
             sync_task(state, ep_no)
             with _jobs_lock:
                 _jobs[ep_no] = {"status": "failed", "error": str(e)}
@@ -575,6 +634,7 @@ def create_compilation_blueprint(
                 return err(f"第{ep_no}期已投稿，不能重新合成")
             state.upsert_episode({**ep, "status": "building", "error_message": "",
                                   "items": ep["items"]})
+            state.set_progress(ep_no, "queued", 0, "排队等待合成")
             sync_task(state, ep_no)
         finally:
             state.close()
@@ -745,6 +805,7 @@ def create_compilation_blueprint(
                 return err(f"第{ep_no}期状态 {ep['status']}，不能重新翻译")
             state.upsert_episode({**ep, "status": "building", "error_message": "",
                                   "items": ep["items"]})
+            state.set_progress(ep_no, "queued", 0, "排队等待合成")
             sync_task(state, ep_no)
         finally:
             state.close()

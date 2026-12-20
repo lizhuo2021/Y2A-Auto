@@ -41,6 +41,20 @@ PROGRESS_MAP = {
 }
 
 
+def progress_text(ep: dict) -> str:
+    """任务列表 upload_progress：building 时带真实百分比与阶段详情。"""
+    status = ep.get("status") or "planned"
+    prog = ep.get("progress") or {}
+    if status == "building" and prog:
+        detail = prog.get("detail") or prog.get("stage_label") or "合成中"
+        percent = prog.get("percent")
+        suffix = f" {float(percent):.0f}%" if percent is not None else ""
+        return f"合集{detail}{suffix}"
+    if status == "built":
+        return "合集已合成 100%，待投稿"
+    return PROGRESS_MAP.get(status, "")
+
+
 def task_id_for(episode_no: int) -> str:
     return f"compilation-ep{int(episode_no)}"
 
@@ -91,7 +105,7 @@ def sync_episode_task(ep: dict, tasks_db_path: Optional[str] = None,
                 "selected_partition_id_bilibili": str(meta.get("partition_id") or 27),
                 "video_path_local": ep.get("video_path") or "",
                 "error_message": ep.get("error_message") or None,
-                "upload_progress": PROGRESS_MAP.get(ep.get("status") or "planned", ""),
+                "upload_progress": progress_text(ep),
                 "bilibili_upload_response": bili_resp,
                 "updated_at": now,
             }

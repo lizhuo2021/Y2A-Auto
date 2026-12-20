@@ -100,6 +100,15 @@
   .comp-ep-ops .dropdown-menu { font-size:.875rem; }
   .comp-ep-ops .dropdown-item.disabled { color:#adb5bd; pointer-events:none; }
   .comp-ep-ops label.dropdown-item { cursor:pointer; margin:0; }
+  .comp-progress { margin-top:.35rem; max-width:420px; }
+  .comp-progress .progress { height:.55rem; border-radius:999px; background:#e9ecef; }
+  .comp-progress .progress-bar { transition:width .6s ease; }
+  .comp-progress-text { display:block; margin-top:.2rem; font-size:.78rem; color:#495057;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .comp-progress-stalled { display:block; margin-top:.2rem; font-size:.78rem; font-weight:600;
+    color:#b02a37; }
+  .comp-detail-progress { margin-bottom:1rem; }
+  .comp-detail-progress .comp-progress { max-width:none; }
 
   /* macOS 式通知横幅：右上角固定定位，不占文档流，页面不跳动 */
   .comp-toasts { position:fixed; top:1rem; right:1rem; z-index:2000; display:flex;
@@ -233,6 +242,7 @@
                 <h5 id="detailTitle">往期详情</h5>
                 <span class="badge bg-secondary" id="detailStatus"></span>
             </div>
+            <div id="detailProgress" class="comp-detail-progress d-none"></div>
             <div id="detailReadonlyAlert" class="alert alert-info d-none">
                 本期已投稿：曲目只读（防状态错乱），元数据/封面/发布信息仍可编辑。
             </div>
