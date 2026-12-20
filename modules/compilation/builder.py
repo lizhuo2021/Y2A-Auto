@@ -98,6 +98,8 @@ class BuildDeps:
     prober: Optional[Callable[[str], float]] = None  # 路径 -> 时长秒
     cover_maker: Optional[Callable[[str, str, str], None]] = None  # (视频, 横版路径, 竖版路径)
     subtitle_processor: Optional[SubtitleProcessor] = None
+    # (路径, 时长) -> 是否带 wekiz 品牌片尾；None=真实抽帧检测
+    outro_detector: Optional[Callable[[str, float], bool]] = None
     zh_subtitles: Optional[bool] = None  # None=读开关 COMPILATION_ZH_SUBTITLES（默认关）
     progress_callback: Optional[Callable[[str, float, str], None]] = None
 
@@ -377,10 +379,98 @@ def probe_duration(path: str) -> float:
         return 0.0
 
 
+# wekiz 单曲开头/结尾各有一段相同品牌动画（黄底红标+小狮子），实测约 7.7 秒
+# （2026-12-20 抽帧核实英文 2 首+中文 1 首，场景切换点均在 7.67-7.70s）。
+# 合集规则（zhuo 定）：每首保留片头作衔接，只去掉非末首的片尾，避免
+# 上一首片尾+下一首片头连播两段；末首片尾保留作整集结尾。
+WEKIZ_OUTRO_SECONDS = 7.7
+
+
+def _frame_brand_ratios(path: str, at: float) -> Optional[tuple[float, float]]:
+    """抽一帧缩小到 64x36，返回 (品牌黄占比, 品牌红占比)；失败 None。"""
+    try:
+        ffmpeg = _ffmpeg()
+    except BuildError:
+        return None
+    try:
+        res = subprocess.run(
+            [ffmpeg, "-v", "error", "-ss", f"{max(0.0, at):.3f}", "-i", path,
+             "-frames:v", "1", "-vf", "scale=64:36",
+             "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+            capture_output=True, timeout=60,
+        )
+    except Exception:
+        return None
+    raw = res.stdout or b""
+    pixels = len(raw) // 3
+    if res.returncode != 0 or pixels == 0:
+        return None
+    yellow = red = 0
+    for i in range(0, pixels * 3, 3):
+        r, g, b = raw[i], raw[i + 1], raw[i + 2]
+        if r > 200 and 130 < g < 210 and b < 90:
+            yellow += 1
+        elif r > 170 and g < 80 and b < 80:
+            red += 1
+    return yellow / pixels, red / pixels
+
+
+def detect_wekiz_outro(path: str, duration: float) -> bool:
+    """末尾两帧（-3s、-1s）都是黄底红标才判定带品牌片尾。
+
+    实测样本两处黄占比 0.70-0.81、红占比约 0.08；正文帧黄占比接近 0。
+    检测失败/不像品牌帧一律不裁，宁可多播一段也不误裁正文。
+    """
+    if not duration or duration <= WEKIZ_OUTRO_SECONDS + 5:
+        return False
+    for at in (duration - 3.0, duration - 1.0):
+        ratios = _frame_brand_ratios(path, at)
+        if ratios is None:
+            return False
+        yellow, red = ratios
+        if yellow < 0.55 or red < 0.03:
+            return False
+    return True
+
+
+def outro_trims(items: list[dict], downloads: list[dict], detector) -> list[float]:
+    """每首要裁掉的片尾秒数：只有非末首且检测到品牌片尾才裁 7.7 秒。"""
+    trims = []
+    for idx, (item, dl) in enumerate(zip(items, downloads)):
+        trim = 0.0
+        if idx < len(items) - 1:
+            duration = float(item.get("duration") or 0)
+            try:
+                if detector(dl["video_path"], duration):
+                    trim = WEKIZ_OUTRO_SECONDS
+            except Exception:
+                logger.warning("品牌片尾检测失败，不裁 %s",
+                               item.get("video_id"), exc_info=True)
+        trims.append(trim)
+    return trims
+
+
+def _merge_filter_graph(ends: list[Optional[float]]) -> str:
+    """concat 滤镜图；ends[i] 非空时第 i 首只取到该秒（裁品牌片尾）。"""
+    parts = []
+    for i, end in enumerate(ends):
+        vtrim = f"trim=end={end:.3f},setpts=PTS-STARTPTS," if end else ""
+        atrim = f"atrim=end={end:.3f},asetpts=PTS-STARTPTS," if end else ""
+        parts.append(
+            f"[{i}:v]{vtrim}scale=1920:1080:force_original_aspect_ratio=decrease,"
+            f"pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=30,setsar=1[v{i}];"
+            f"[{i}:a]{atrim}aresample=48000[a{i}]"
+        )
+    concat_in = "".join(f"[v{i}][a{i}]" for i in range(len(ends)))
+    return ";".join(parts) + f";{concat_in}concat=n={len(ends)}:v=1:a=1[vout][aout]"
+
+
 def merge_videos(inputs: list[str], output: str, subtitle_srt: Optional[str] = None,
-                 progress_callback=None, total_duration: float = 0) -> None:
+                 progress_callback=None, total_duration: float = 0,
+                 trims: Optional[list[float]] = None) -> None:
     """ffmpeg 合并：统一 1920x1080（16:9 不变形，黑边填充）、30fps、H.264/AAC，顺序=输入顺序。
 
+    trims 与 inputs 等长：第 i 首裁掉末尾 trims[i] 秒（品牌片尾），0=不裁。
     progress_callback(percent 0-100) 来自 ffmpeg -progress 的 out_time/总时长；
     带 subtitle_srt 时同一次编码完成烧录，进度即烧录进度。
     """
@@ -388,16 +478,13 @@ def merge_videos(inputs: list[str], output: str, subtitle_srt: Optional[str] = N
     cmd = [ffmpeg, "-y"]
     for p in inputs:
         cmd += ["-i", p]
-    n = len(inputs)
-    parts = []
-    for i in range(n):
-        parts.append(
-            f"[{i}:v]scale=1920:1080:force_original_aspect_ratio=decrease,"
-            f"pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=30,setsar=1[v{i}];"
-            f"[{i}:a]aresample=48000[a{i}]"
-        )
-    concat_in = "".join(f"[v{i}][a{i}]" for i in range(n))
-    graph = ";".join(parts) + f";{concat_in}concat=n={n}:v=1:a=1[vout][aout]"
+    trims = list(trims or [])
+    ends: list[Optional[float]] = []
+    for i, p in enumerate(inputs):
+        trim = float(trims[i]) if i < len(trims) else 0.0
+        end = probe_duration(p) - trim if trim > 0 else 0.0
+        ends.append(end if end > 0 else None)
+    graph = _merge_filter_graph(ends)
     if subtitle_srt:
         esc = subtitle_srt.replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
         # 烧录中文字幕：字体用 fonts/ 内置（与 task_manager 一致 fontsdir=fonts，
@@ -607,6 +694,22 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
                 if dl.get("reused")
                 else f"已下载 {idx + 1}/{n} 首 {name}{size_suffix}")
 
+    # 品牌片尾去重：非末首检测到 wekiz 片尾就裁掉，片头保留作衔接，
+    # 衔接处只播下一首片头一段；末首片尾保留。时长/章节/字幕偏移
+    # 都按裁后时长算（item duration 在此改成裁后值，编排原时长不回写 DB）。
+    trims = [0.0] * n
+    if "wekiz" in f"{request.brand} {request.author}".lower():
+        trims = outro_trims(items, downloads,
+                            deps.outro_detector or detect_wekiz_outro)
+        for item, trim in zip(items, trims):
+            if trim:
+                item["duration"] = max(0.0, float(item["duration"]) - trim)
+                item["outro_trimmed"] = trim
+        trimmed = sum(1 for t in trims if t)
+        if trimmed:
+            logger.info("品牌片尾去重：裁掉 %d 首片尾（每首 %.1fs）",
+                        trimmed, WEKIZ_OUTRO_SECONDS)
+
     total = sum(float(i["duration"]) for i in items)
     stem = build_stem(language, total, request.episode_no, request.brand)
     output_dir = os.path.join(_output_root(request), stem)
@@ -650,10 +753,19 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
                 f"{merge_detail} {clamp_percent(percent):.0f}%")
 
     if deps.merger is not None:
-        _call_with_progress(deps.merger, (inputs, video_path), _merge_progress)
+        # 注入的合并器支持 trims 参数才传（旧签名假件兼容）
+        try:
+            accepts_trims = "trims" in inspect.signature(deps.merger).parameters
+        except (TypeError, ValueError):
+            accepts_trims = False
+        if accepts_trims:
+            deps.merger(inputs, video_path, trims=trims)
+        else:
+            _call_with_progress(deps.merger, (inputs, video_path), _merge_progress)
     else:
         merge_videos(inputs, video_path, subtitle_srt=subtitle_srt,
-                     progress_callback=_merge_progress, total_duration=total)
+                     progress_callback=_merge_progress, total_duration=total,
+                     trims=trims)
     _report(cb, merge_stage,
             _stage_percent(language, "merge", 100, zh_subtitles), "合并完成")
     if not os.path.exists(video_path):
@@ -673,6 +785,8 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
         zh_subtitles=zh_subtitles,
     )
     meta["subtitle_status"] = subtitle_status
+    if any(trims):
+        meta["outro_trimmed_tracks"] = sum(1 for t in trims if t)
     if subtitle_srt and os.path.exists(subtitle_srt):
         # 中文字幕文本落成品目录，页面可查看/核对（五件套之外）
         zh_copy = os.path.join(output_dir, f"{stem}-中文字幕.srt")

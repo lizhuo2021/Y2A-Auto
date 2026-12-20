@@ -8,11 +8,14 @@ import unittest
 import unittest.mock
 
 from modules.compilation.builder import (
+    WEKIZ_OUTRO_SECONDS,
     BuildDeps,
     BuildError,
     BuildRequest,
+    _merge_filter_graph,
     build_episode,
     merge_srt_with_offsets,
+    outro_trims,
     publish_episode,
 )
 from modules.compilation.planner import MAX_S, MIN_S, TARGET_S, plan_episode
@@ -43,7 +46,8 @@ class FakeDeps:
         open(cover_v, "wb").write(b"jpg")
 
     def deps(self, **kw):
-        return BuildDeps(downloader=self.downloader, merger=self.merger,
+        kw.setdefault("merger", self.merger)
+        return BuildDeps(downloader=self.downloader,
                          prober=lambda p: 0, cover_maker=self.cover, **kw)
 
 
@@ -146,6 +150,64 @@ class TestBuildEpisode(unittest.TestCase):
             self.assertEqual(bvid, "BVtest")
             self.assertEqual(calls["youtube_url"], "wekiz song（CC BY授权）")  # 即转载 source
             self.assertEqual(calls["partition_id"], 27)
+
+
+class TestOutroTrim(unittest.TestCase):
+    """品牌片尾去重：非末首裁片尾、片头保留，末首完整保留。"""
+
+    def test_trims_only_non_last_with_outro(self):
+        items = _items(3)
+        downloads = [{"video_path": f"v{i}.mp4"} for i in range(3)]
+        self.assertEqual(outro_trims(items, downloads, lambda p, d: True),
+                         [WEKIZ_OUTRO_SECONDS, WEKIZ_OUTRO_SECONDS, 0.0])
+        self.assertEqual(outro_trims(items, downloads, lambda p, d: False),
+                         [0.0, 0.0, 0.0])
+        self.assertEqual(outro_trims(_items(1), downloads[:1], lambda p, d: True),
+                         [0.0])
+
+    def test_filter_graph_trims_video_and_audio(self):
+        graph = _merge_filter_graph([112.3, None])
+        self.assertIn("[0:v]trim=end=112.300,setpts=PTS-STARTPTS,scale=", graph)
+        self.assertIn("[0:a]atrim=end=112.300,asetpts=PTS-STARTPTS,aresample=", graph)
+        self.assertIn("[1:v]scale=", graph)
+        self.assertIn("[1:a]aresample=", graph)
+        self.assertIn("concat=n=2:v=1:a=1", graph)
+
+    def test_build_episode_durations_and_chapters_after_trim(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeDeps(tmp)
+            captured = {}
+
+            def merger(inputs, output, trims=None):
+                captured["trims"] = trims
+                open(output, "wb").write(b"merged")
+
+            result = build_episode(
+                BuildRequest(episode_no=3, language="中文", items=_items(3),
+                             output_root=tmp),
+                deps=fake.deps(merger=merger,
+                               outro_detector=lambda p, d: True),
+            )
+            self.assertEqual(captured["trims"],
+                             [WEKIZ_OUTRO_SECONDS, WEKIZ_OUTRO_SECONDS, 0.0])
+            self.assertAlmostEqual(result.total_duration,
+                                   360 - 2 * WEKIZ_OUTRO_SECONDS)
+            meta = json.load(open(result.metadata_path, encoding="utf-8"))
+            self.assertEqual(meta["outro_trimmed_tracks"], 2)
+            self.assertEqual([c["timestamp"] for c in meta["chapters"]],
+                             ["00:00", "01:52", "03:45"])
+
+    def test_no_outro_detected_keeps_full_durations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeDeps(tmp)
+            result = build_episode(
+                BuildRequest(episode_no=3, language="中文", items=_items(3),
+                             output_root=tmp),
+                deps=fake.deps(outro_detector=lambda p, d: False),
+            )
+            self.assertEqual(result.total_duration, 360)
+            meta = json.load(open(result.metadata_path, encoding="utf-8"))
+            self.assertNotIn("outro_trimmed_tracks", meta)
 
 
 class TestSrtMerge(unittest.TestCase):
