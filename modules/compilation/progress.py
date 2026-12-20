@@ -49,6 +49,48 @@ def make_progress(stage: str, percent, detail: str = "",
     }
 
 
+class MonotonicProgress:
+    """同一次构建的进度钳制：percent 只增不减。
+
+    yt-dlp 分别下载视频流/音频流（及重试），每条流百分比都从 0 重来，
+    直接映射到整期进度就会 5%→8%→5% 反复倒退。钳制范围是一次构建
+    （新一轮构建新建实例，从 0 重新开始，不被上一轮高水位卡住）。
+    """
+
+    def __init__(self, callback):
+        self._cb = callback
+        self.peak = 0.0
+
+    def __call__(self, stage: str, percent, detail: str = "") -> None:
+        self.peak = max(self.peak, clamp_percent(percent))
+        if self._cb is not None:
+            self._cb(stage, self.peak, detail)
+
+
+class DownloadStreamMapper:
+    """单首 yt-dlp 百分比 -> 单首进度 0-100，处理多流重置。
+
+    yt-dlp 通常下两条流（视频+音频后合并），每条 0-100：第一条映射
+    0-50，第二条 50-100，百分比明显回落即视为下一条流。更多文件
+    （字幕等）或重试也只会把进度推向 99 上限，不倒退；单流格式则
+    到 50 后由调用方完成时跳 100。
+    """
+
+    def __init__(self):
+        self._stream = 0
+        self._last_raw = 0.0
+        self.percent = 0.0
+
+    def feed(self, raw_percent) -> float:
+        raw = clamp_percent(raw_percent)
+        if raw + 5 < self._last_raw:  # 明显回落 = 下一条流/重试
+            self._stream += 1
+        self._last_raw = raw
+        local = self._stream * 50 + raw / 2
+        self.percent = max(self.percent, min(99.0, local))
+        return self.percent
+
+
 def parse_progress_json(raw) -> dict:
     if isinstance(raw, dict):
         return dict(raw)

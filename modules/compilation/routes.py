@@ -536,8 +536,10 @@ def create_compilation_blueprint(
         """进度回调：节流写 DB（阶段/详情变化、百分比动 ≥0.5、或 5 秒一写），
         同步任务列表百分比。updated_at 随写更新，卡死判定以此为准。"""
         last = {"stage": None, "detail": None, "percent": -1.0, "at": 0.0}
+        peak = [0.0]  # 同一次构建进度只增不减（阶段切换/多流重置不倒退）
 
         def report(stage, percent, detail=""):
+            percent = peak[0] = max(peak[0], min(100.0, float(percent or 0)))
             now = time.monotonic()
             if (stage == last["stage"] and detail == last["detail"]
                     and abs(percent - last["percent"]) < 0.5

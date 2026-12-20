@@ -17,12 +17,14 @@ subtitle_status='skipped'，标题/标签不带「中文字幕」，靠 B站 AI 
 
 from __future__ import annotations
 
+import glob
 import inspect
 import json
 import logging
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -33,7 +35,8 @@ from .catalog import LANG_OF_CATEGORY, detect_language_exclusion
 from .metadata import (build_metadata, build_stem, initial_subtitle_status,
                        posting_info_text, zh_subtitles_enabled)
 from .planner import validate_plan_language
-from .progress import FfmpegProgressParser, clamp_percent
+from .progress import (DownloadStreamMapper, FfmpegProgressParser,
+                       MonotonicProgress, clamp_percent)
 
 logger = logging.getLogger(__name__)
 
@@ -152,14 +155,186 @@ def _load_config() -> dict:
         return {}
 
 
+_VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".mov", ".m4v")
+_YT_ID_RE = re.compile(r"(?:v=|youtu\.be/|shorts/|embed/)([A-Za-z0-9_-]{3,})")
+
+
+def _downloads_root() -> str:
+    root = os.environ.get("COMPILATION_DOWNLOADS_ROOT")
+    if root:
+        return root
+    try:
+        from ..utils import get_app_subdir
+
+        return get_app_subdir("downloads")
+    except Exception:
+        return "downloads"
+
+
+def _tasks_db_path() -> str:
+    path = os.environ.get("COMPILATION_TASKS_DB")
+    if path:
+        return path
+    try:
+        from ..utils import get_app_subdir
+
+        return os.path.join(get_app_subdir("db"), "tasks.db")
+    except Exception:
+        return ""
+
+
+def _reuse_candidates(video_id: str, downloads_root: str,
+                      tasks_db_path: str) -> list[str]:
+    """已下载文件候选（按优先序）：合集缓存 -> 单曲任务 -> downloads 内按 id 命名。"""
+    out: list[str] = []
+
+    def add(path):
+        if path and path not in out:
+            out.append(path)
+
+    # 1) 合集自己下过的：downloads/compilation-<vid>/「歌名 [vid].<ext>」
+    #    （新命名优先）或旧命名 video.<ext>；不认 video.f137.mp4 等分片
+    cache_dir = os.path.join(downloads_root, f"compilation-{video_id}")
+    for ext in _VIDEO_EXTS:
+        for path in sorted(glob.glob(os.path.join(
+                cache_dir, f"*[{glob.escape(video_id)}]{ext}"))):
+            add(path)
+    for ext in _VIDEO_EXTS:
+        add(os.path.join(cache_dir, f"video{ext}"))
+    # 2) 单曲任务下过的：tasks.db youtube_url 对上 id 的 video_path_local，
+    #    以及该任务目录下的 video.<ext>
+    if tasks_db_path and os.path.exists(tasks_db_path):
+        try:
+            conn = sqlite3.connect(f"file:{tasks_db_path}?mode=ro",
+                                   uri=True, timeout=5)
+            try:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
+                if "youtube_url" in cols:
+                    sel = "id, youtube_url" + (
+                        ", video_path_local" if "video_path_local" in cols else "")
+                    for row in conn.execute(f"SELECT {sel} FROM tasks"):
+                        m = _YT_ID_RE.search(row[1] or "")
+                        if not m or m.group(1) != video_id:
+                            continue
+                        if len(row) > 2:
+                            add(row[2])
+                        for ext in _VIDEO_EXTS:
+                            add(os.path.join(downloads_root, str(row[0]),
+                                             f"video{ext}"))
+            finally:
+                conn.close()
+        except Exception:
+            logger.debug("读 tasks.db 查已下载失败", exc_info=True)
+    # 3) downloads 内以 video_id 命名的文件（旧脚本 raw/<vid>.mp4 等，限深 3 层）
+    for pattern in (f"*{video_id}*", f"*/*{video_id}*", f"*/*/*{video_id}*"):
+        for path in sorted(glob.glob(os.path.join(downloads_root, pattern))):
+            if os.path.splitext(path)[1].lower() in _VIDEO_EXTS:
+                add(path)
+    return out
+
+
+def find_reusable_download(video_id: str, expected_duration: float = 0,
+                           prober=None, downloads_root: str = "",
+                           tasks_db_path: str = "") -> Optional[dict]:
+    """查本地已下载且完整的单曲，命中返回下载结果 dict（reused=True），否则 None。
+
+    完整 = 文件存在、非空、ffprobe 时长 >0；编排时长已知时还要达到其
+    一半以上（防半截文件探出一点时长就被当完整复用）。不完整返回 None，
+    调用方走正常下载（download_video_data 会清空合集缓存目录重下）。
+    """
+    prober = prober or probe_duration
+    root = downloads_root or _downloads_root()
+    db = tasks_db_path or _tasks_db_path()
+    for path in _reuse_candidates(video_id, root, db):
+        try:
+            if not os.path.isfile(path) or os.path.getsize(path) == 0:
+                continue
+            duration = float(prober(path) or 0)
+        except Exception:
+            continue
+        if duration <= 0:
+            continue
+        if expected_duration and duration < float(expected_duration) * 0.5:
+            continue
+        subs = sorted(glob.glob(os.path.join(os.path.dirname(path), "*.srt")))
+        logger.info("复用已下载 %s: %s (%.1fs)", video_id, path, duration)
+        return {"video_path": path, "subtitles_paths": subs,
+                "duration": duration, "reused": True}
+    return None
+
+
+def cache_filename(title: str, video_id: str, ext: str) -> str:
+    """合集缓存文件名「歌名 [video_id].mp4」：一眼看出是什么视频。
+
+    歌名清洗文件系统非法字符/控制字符、折叠空白、截断 80 字；
+    清洗后为空用 video_id 兜底。
+    """
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", str(title or ""))
+    name = re.sub(r"\s+", " ", name).strip(" .")
+    # 歌名自带 [vid] 后缀时不重复拼
+    name = re.sub(rf"\s*\[{re.escape(video_id)}\]\s*$", "", name).strip(" .")
+    name = name[:80].strip(" .") or video_id
+    if not ext.startswith("."):
+        ext = f".{ext}"
+    return f"{name} [{video_id}]{ext.lower()}"
+
+
+def _rename_download_to_cache_name(item: dict, result: dict) -> dict:
+    """下载产物 video.<ext> 改名为「歌名 [vid].<ext>」（字幕同步改前缀）。
+
+    只动合集缓存目录内的文件；改名失败保留原名不阻断合成。
+    单曲任务管线不改名：video.* 是其合并/字幕/封面发现的既有约定，
+    全局改名风险大，合集复用单曲文件时按原名读取即可。
+    """
+    video_path = result.get("video_path") or ""
+    if not video_path or not os.path.isfile(video_path):
+        return result
+    vid = item["video_id"]
+    title = item.get("name") or item.get("title") or ""
+    ext = os.path.splitext(video_path)[1]
+    target = os.path.join(os.path.dirname(video_path),
+                          cache_filename(title, vid, ext))
+    if os.path.abspath(target) == os.path.abspath(video_path):
+        return result
+    try:
+        os.replace(video_path, target)
+    except OSError:
+        logger.warning("缓存改名失败，保留原名 %s", video_path, exc_info=True)
+        return result
+    result = dict(result)
+    result["video_path"] = target
+    new_subs = []
+    for sub in result.get("subtitles_paths") or []:
+        base = os.path.basename(sub)
+        if base.startswith("video."):
+            renamed = os.path.join(
+                os.path.dirname(sub),
+                os.path.splitext(os.path.basename(target))[0] + base[len("video"):])
+            try:
+                os.replace(sub, renamed)
+                sub = renamed
+            except OSError:
+                pass
+        new_subs.append(sub)
+    result["subtitles_paths"] = new_subs
+    return result
+
+
 def default_downloader(item: dict, progress_callback=None) -> dict:
     """复用 youtube_handler 下载单曲（cookies/代理/画质沿用 config）。
 
+    先查本地已下载（合集缓存/单曲任务），完整则直接复用不重下；
     progress_callback(percent 0-100) 来自 yt-dlp [download] 百分比。
     """
+    vid = item["video_id"]
+    reused = find_reusable_download(
+        vid, expected_duration=float(item.get("duration") or 0))
+    if reused:
+        if progress_callback:
+            progress_callback(100)
+        return reused
     from ..youtube_handler import download_video_data
 
-    vid = item["video_id"]
     config = _load_config()
     ok, result = download_video_data(
         f"https://www.youtube.com/watch?v={vid}",
@@ -170,7 +345,7 @@ def default_downloader(item: dict, progress_callback=None) -> dict:
     )
     if not ok or not isinstance(result, dict) or not result.get("video_path"):
         raise BuildError(f"下载失败 {vid}: {result}")
-    return result
+    return _rename_download_to_cache_name(item, result)
 
 
 def _ffmpeg() -> str:
@@ -386,7 +561,9 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
     zh_subtitles = zh_subtitles_enabled(deps.zh_subtitles)
     downloader = deps.downloader or default_downloader
     prober = deps.prober or probe_duration
-    cb = deps.progress_callback or request.progress_callback
+    raw_cb = deps.progress_callback or request.progress_callback
+    # 同一次构建进度只增不减（yt-dlp 多流/重试百分比重置不倒退）
+    cb = MonotonicProgress(raw_cb) if raw_cb else None
     n = len(items)
 
     downloads = []
@@ -396,9 +573,12 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
         _report(cb, "download",
                 _stage_percent(language, "download", idx / n * 100, zh_subtitles), detail)
 
-        def _dl_progress(percent, idx=idx, detail=detail):
+        mapper = DownloadStreamMapper()
+
+        def _dl_progress(percent, idx=idx, detail=detail, mapper=mapper):
+            # yt-dlp 视频流/音频流各 0-100，映射成单首 0-100 不重置
             _report(cb, "download", _stage_percent(
-                language, "download", (idx + clamp_percent(percent) / 100) / n * 100,
+                language, "download", (idx + mapper.feed(percent) / 100) / n * 100,
                 zh_subtitles),
                 detail)
 
@@ -412,7 +592,8 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
         item.setdefault("name", item.get("title") or item.get("video_id", ""))
         _report(cb, "download",
                 _stage_percent(language, "download", (idx + 1) / n * 100, zh_subtitles),
-                f"已下载 {idx + 1}/{n} 首")
+                f"复用已下载 {idx + 1}/{n} 首 {name}" if dl.get("reused")
+                else f"已下载 {idx + 1}/{n} 首")
 
     total = sum(float(i["duration"]) for i in items)
     stem = build_stem(language, total, request.episode_no, request.brand)
