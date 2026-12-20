@@ -18,12 +18,37 @@
   // 拖放数据约定：候选池 pool:<video_id>，编排区 plan:<index>
   const DRAG_TYPE = 'application/x-compilation';
 
-  function showAlert(message, type = 'danger') {
-    const box = $('compilationAlert');
-    box.className = `alert alert-${type}`;
-    box.textContent = message;
-    box.classList.remove('d-none');
-    if (type === 'success') setTimeout(() => box.classList.add('d-none'), 4000);
+  // macOS 式通知横幅：右上角固定定位卡片，多条堆叠，自动消失，可手动关闭
+  const TOAST_META = {
+    success: { title: '成功', icon: 'bi-check-lg', duration: 3000 },
+    danger: { title: '出错了', icon: 'bi-exclamation-lg', duration: 5000 },
+    warning: { title: '注意', icon: 'bi-exclamation-triangle-fill', duration: 5000 },
+    info: { title: '提示', icon: 'bi-info-lg', duration: 4000 },
+  };
+  function showToast(message, type = 'danger') {
+    const meta = TOAST_META[type] || TOAST_META.info;
+    const box = $('compilationToasts');
+    const toast = document.createElement('div');
+    toast.className = `comp-toast comp-toast-${type in TOAST_META ? type : 'info'}`;
+    toast.setAttribute('role', type === 'danger' ? 'alert' : 'status');
+    toast.innerHTML = `<span class="comp-toast-icon"><i class="bi ${meta.icon}"></i></span>
+      <span class="comp-toast-main">
+        <span class="comp-toast-title">${meta.title}</span>
+        <span class="comp-toast-body d-block"></span>
+      </span>
+      <button type="button" class="comp-toast-close" aria-label="关闭通知">
+        <i class="bi bi-x-lg"></i></button>`;
+    toast.querySelector('.comp-toast-body').textContent = message;
+    let timer = null;
+    const dismiss = () => {
+      if (toast.classList.contains('leaving')) return;
+      clearTimeout(timer);
+      toast.classList.add('leaving');
+      setTimeout(() => toast.remove(), 320);
+    };
+    toast.querySelector('.comp-toast-close').addEventListener('click', dismiss);
+    box.appendChild(toast);
+    timer = setTimeout(dismiss, meta.duration);
   }
 
   async function api(path, options = {}) {
@@ -118,11 +143,11 @@
     const lang = planLanguage();
     if (lang && item.language !== lang) {
       // 语言不混排：编排时即时拦截
-      showAlert(`语言混排拦截：本期是${lang}期，不能加入${item.language}歌曲《${item.title}》`);
+      showToast(`语言混排拦截：本期是${lang}期，不能加入${item.language}歌曲《${item.title}》`);
       return;
     }
     if (item.cc_by === false) {
-      showAlert(`《${item.title}》非 CC BY，不能入期`);
+      showToast(`《${item.title}》非 CC BY，不能入期`);
       return;
     }
     if (insertAt == null || insertAt >= plan.length) plan.push(item);
@@ -133,9 +158,9 @@
 
   function addToPlanById(videoId, insertAt) {
     const item = pool.find((i) => i.video_id === videoId);
-    if (!item) { showAlert('该歌曲不在当前候选池列表中，先清除筛选再拖'); return; }
+    if (!item) { showToast('该歌曲不在当前候选池列表中，先清除筛选再拖'); return; }
     if (item.used || item.selectable === false) {
-      showAlert(`《${item.title}》不可选${item.exclusion_reason ? '：' + item.exclusion_reason : ''}`);
+      showToast(`《${item.title}》不可选${item.exclusion_reason ? '：' + item.exclusion_reason : ''}`);
       return;
     }
     addToPlan(item, insertAt);
@@ -238,11 +263,11 @@
     try {
       const data = await api(`/compilation/api/pool/${encodeURIComponent(item.video_id)}/verify`,
         { method: 'POST', body: '{}' });
-      showAlert(data.item.cc_by ? `《${item.title}》CC BY 核验通过`
+      showToast(data.item.cc_by ? `《${item.title}》CC BY 核验通过`
         : `《${item.title}》非 CC BY，已永久跳过不可选`,
         data.item.cc_by ? 'success' : 'warning');
       await loadPool();
-    } catch (e) { showAlert(e.message); }
+    } catch (e) { showToast(e.message); }
   }
 
   async function loadPool() {
@@ -300,9 +325,9 @@
         if (!confirm(`确认投稿第${ep.episode}期？请先核对投稿信息。`)) return;
         try {
           const r = await api(`/compilation/api/episodes/${ep.episode}/publish`, { method: 'POST', body: '{}' });
-          showAlert(`投稿成功 ${r.bvid || ''}`, 'success');
+          showToast(`投稿成功 ${r.bvid || ''}`, 'success');
           loadEpisodes();
-        } catch (e) { showAlert(e.message); }
+        } catch (e) { showToast(e.message); }
       }, !ep.can_publish);
       mkBtn('标已投稿', 'btn-outline-secondary', async () => {
         await api(`/compilation/api/episodes/${ep.episode}/mark-published`,
@@ -323,8 +348,8 @@
           const resp = await fetch(`/compilation/api/episodes/${ep.episode}/cover/${orientation}`,
             { method: 'POST', headers: { 'X-CSRF-Token': csrf }, body: form });
           const r = await resp.json().catch(() => ({}));
-          if (!resp.ok || r.success === false) showAlert(r.message || '封面替换失败');
-          else { showAlert('封面已替换', 'success'); loadEpisodes(); }
+          if (!resp.ok || r.success === false) showToast(r.message || '封面替换失败');
+          else { showToast('封面已替换', 'success'); loadEpisodes(); }
         };
         label.appendChild(input);
         ops.appendChild(label);
@@ -349,9 +374,9 @@
       plan = data.items;
       episodeNo = data.episode;
       renderPlan(); renderPool();
-      showAlert(`第${epNo}期已载入编排区，可拖放改顺序后保存/重新合成`, 'success');
+      showToast(`第${epNo}期已载入编排区，可拖放改顺序后保存/重新合成`, 'success');
       window.scrollTo({ top: 0, behavior: 'smooth' });
-    } catch (e) { showAlert(e.message); }
+    } catch (e) { showToast(e.message); }
   }
 
   async function openDetail(epNo) {
@@ -392,7 +417,7 @@
       $('postingInfoText').textContent = d.posting_info;
       $('postingInfoBox').classList.remove('d-none');
       $('episodeDetailBox').scrollIntoView({ behavior: 'smooth' });
-    } catch (e) { showAlert(e.message); }
+    } catch (e) { showToast(e.message); }
   }
 
   $('saveMetaBtn').onclick = async () => {
@@ -410,9 +435,9 @@
       });
       $('metaWarnings').textContent = (r.warnings || []).join('；');
       $('postingInfoText').textContent = r.posting_info;
-      showAlert('元数据已保存并同步成品文件', 'success');
+      showToast('元数据已保存并同步成品文件', 'success');
       loadEpisodes();
-    } catch (e) { showAlert(e.message); }
+    } catch (e) { showToast(e.message); }
   };
   $('loadPlanBtn').onclick = () => loadPlan(detailEpisode);
   $('retranslateBtn').onclick = async () => {
@@ -420,32 +445,32 @@
     try {
       await api(`/compilation/api/episodes/${detailEpisode}/retranslate`,
         { method: 'POST', body: '{}' });
-      showAlert('开始重新翻译/烧录，状态自动刷新', 'success');
+      showToast('开始重新翻译/烧录，状态自动刷新', 'success');
       loadEpisodes();
-    } catch (e) { showAlert(e.message); }
+    } catch (e) { showToast(e.message); }
   };
   $('detailPublishBtn').onclick = async () => {
     if (!confirm(`确认投稿第${detailEpisode}期？请先核对元数据。`)) return;
     try {
       const r = await api(`/compilation/api/episodes/${detailEpisode}/publish`,
         { method: 'POST', body: '{}' });
-      showAlert(`投稿成功 ${r.bvid || ''}`, 'success');
+      showToast(`投稿成功 ${r.bvid || ''}`, 'success');
       loadEpisodes(); openDetail(detailEpisode);
-    } catch (e) { showAlert(e.message); }
+    } catch (e) { showToast(e.message); }
   };
   $('markPubBtn').onclick = async () => {
     await api(`/compilation/api/episodes/${detailEpisode}/publication`, {
       method: 'POST',
       body: JSON.stringify({ mark_published: true, bvid: $('pubBvid').value }),
     });
-    showAlert('已标已投稿', 'success'); loadEpisodes(); openDetail(detailEpisode);
+    showToast('已标已投稿', 'success'); loadEpisodes(); openDetail(detailEpisode);
   };
   $('unmarkPubBtn').onclick = async () => {
     await api(`/compilation/api/episodes/${detailEpisode}/publication`, {
       method: 'POST',
       body: JSON.stringify({ unmark: true, bvid: $('pubBvid').value }),
     });
-    showAlert('已取消已投稿标记', 'success'); loadEpisodes(); openDetail(detailEpisode);
+    showToast('已取消已投稿标记', 'success'); loadEpisodes(); openDetail(detailEpisode);
   };
   [['coverHorizontalFile', 'horizontal'], ['coverVerticalFile', 'vertical']]
     .forEach(([id, orientation]) => {
@@ -456,8 +481,8 @@
           `/compilation/api/episodes/${detailEpisode}/cover/${orientation}`,
           { method: 'POST', headers: { 'X-CSRF-Token': csrf }, body: form });
         const r = await resp.json().catch(() => ({}));
-        if (!resp.ok || r.success === false) showAlert(r.message || '封面替换失败');
-        else { showAlert('封面已替换', 'success'); openDetail(detailEpisode); }
+        if (!resp.ok || r.success === false) showToast(r.message || '封面替换失败');
+        else { showToast('封面已替换', 'success'); openDetail(detailEpisode); }
       };
     });
   document.querySelectorAll('[data-restore]').forEach((b) => {
@@ -465,8 +490,8 @@
       try {
         await api(`/compilation/api/episodes/${detailEpisode}/cover/${b.dataset.restore}/restore`,
           { method: 'POST', body: '{}' });
-        showAlert('已恢复抽帧兜底封面', 'success'); openDetail(detailEpisode);
-      } catch (e) { showAlert(e.message); }
+        showToast('已恢复抽帧兜底封面', 'success'); openDetail(detailEpisode);
+      } catch (e) { showToast(e.message); }
     };
   });
 
@@ -479,8 +504,8 @@
       const data = await api('/compilation/api/pool/sync', { method: 'POST', body: '{}' });
       renderMonitorSync(data.monitor_sync);
       await loadPool();
-      showAlert('监控作者已同步到候选池', 'success');
-    } catch (e) { showAlert(e.message); }
+      showToast('监控作者已同步到候选池', 'success');
+    } catch (e) { showToast(e.message); }
   };
   $('autoPlanBtn').onclick = async () => {
     try {
@@ -488,8 +513,8 @@
       plan = data.items;
       episodeNo = data.episode;
       renderPlan(); renderPool();
-      showAlert(`已自动选第${data.episode}期（${data.language}），可拖放调整后保存`, 'success');
-    } catch (e) { showAlert(e.message); }
+      showToast(`已自动选第${data.episode}期（${data.language}），可拖放调整后保存`, 'success');
+    } catch (e) { showToast(e.message); }
   };
   $('savePlanBtn').onclick = async () => {
     try {
@@ -498,21 +523,21 @@
         body: JSON.stringify({ episode: episodeNo, video_ids: plan.map((i) => i.video_id) }),
       });
       episodeNo = data.episode;
-      showAlert(`第${data.episode}期计划已保存：${data.title}`, 'success');
+      showToast(`第${data.episode}期计划已保存：${data.title}`, 'success');
       loadEpisodes();
-    } catch (e) { showAlert(e.message); }
+    } catch (e) { showToast(e.message); }
   };
   $('buildBtn').onclick = async () => {
     try {
       await $('savePlanBtn').onclick();
       await api(`/compilation/api/episodes/${episodeNo}/build`, { method: 'POST', body: '{}' });
-      showAlert(`第${episodeNo}期开始合成，状态自动刷新`, 'success');
+      showToast(`第${episodeNo}期开始合成，状态自动刷新`, 'success');
       loadEpisodes();
-    } catch (e) { showAlert(e.message); }
+    } catch (e) { showToast(e.message); }
   };
   $('copyPostingInfoBtn').onclick = async () => {
     await navigator.clipboard.writeText($('postingInfoText').textContent);
-    showAlert('投稿信息已复制', 'success');
+    showToast('投稿信息已复制', 'success');
   };
 
   // 编排区整体作为拖放目标：拖到空白处追加到末尾
@@ -540,6 +565,6 @@
     }
   });
 
-  loadPool().catch((e) => showAlert(e.message));
-  loadEpisodes().catch((e) => showAlert(e.message));
+  loadPool().catch((e) => showToast(e.message));
+  loadEpisodes().catch((e) => showToast(e.message));
 })();
