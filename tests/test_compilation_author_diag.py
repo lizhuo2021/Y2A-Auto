@@ -93,7 +93,7 @@ class AuthorDiagTests(unittest.TestCase):
         self.assertEqual(diag["max_results"], 10)
         self.assertEqual(diag["history_total"], 2)
         self.assertEqual(diag["last_run_discovered"], 2)
-        self.assertEqual(diag["last_run_time"], "2026-12-20 13:40:00")
+        self.assertEqual(diag["last_run_time"], "2026-12-20 21:40:00")  # UTC+8 显示
 
     def test_api_author_filter_keeps_stock(self):
         app = Flask(__name__, template_folder=os.path.join(

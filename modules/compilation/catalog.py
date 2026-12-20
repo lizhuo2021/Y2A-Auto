@@ -16,6 +16,8 @@ from datetime import datetime
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Optional
 
+from modules.time_display import format_utc_as_shanghai
+
 ALLOWED_CATEGORIES = {"Chinese single", "English single", "EN+ZH bilingual single"}
 NEEDS_SUBS_CATEGORIES = {"English single", "EN+ZH bilingual single"}
 # 期语言：中文单曲=中文期；英文单曲/英中双语=英文期（规范第3节）
@@ -263,9 +265,10 @@ def get_monitor_authors(db_path: Optional[str] = None) -> list[dict]:
         channel_ids = [c.strip() for c in str(row["channel_ids"] or "").split(",")
                        if c.strip() and c.strip() not in excluded]
         name = row["name"] or ""
-        diag = hist.get(row["id"], {"history_total": 0,
+        diag = dict(hist.get(row["id"], {"history_total": 0,
                                     "last_history_run": "",
-                                    "last_run_discovered": 0})
+                                    "last_run_discovered": 0}))
+        diag["last_history_run"] = format_utc_as_shanghai(diag["last_history_run"])
         mode = row["channel_mode"] or "latest"
         hint = ""
         if mode == "historical" and not diag["last_run_discovered"]:
@@ -275,7 +278,7 @@ def get_monitor_authors(db_path: Optional[str] = None) -> list[dict]:
         authors.append({
             "config_id": row["id"], "name": name, "channel_ids": channel_ids,
             "enabled": bool(row["enabled"]),
-            "last_run_time": row["last_run_time"] or "",
+            "last_run_time": format_utc_as_shanghai(row["last_run_time"] or ""),
             "blacklisted": is_blacklisted_channel(name),
             "diagnostics": {
                 "channel_mode": mode,
@@ -284,7 +287,7 @@ def get_monitor_authors(db_path: Optional[str] = None) -> list[dict]:
                 "historical_offset": row["historical_offset"] or 0,
                 "historical_progress_date": row["historical_progress_date"] or "",
                 "max_results": row["max_results"] or 0,
-                "last_run_time": row["last_run_time"] or "",
+                "last_run_time": format_utc_as_shanghai(row["last_run_time"] or ""),
                 **diag, "hint": hint,
             },
         })
