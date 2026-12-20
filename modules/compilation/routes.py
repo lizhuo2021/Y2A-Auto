@@ -119,9 +119,9 @@ def _item_dict(item) -> dict:
     elif d.get("category") in ("English single", "Chinese single") \
             and is_bilingual_text(d.get("title") or "",
                                   d.get("description") or ""):
-        # 存量误归纯英文/中文的中英双语，展示与筛选按双语（集语言仍英文）
+        # 存量误归纯英文/中文的中英双语，改类双语（独立成集）
         d["category"] = "EN+ZH bilingual single"
-        d["language"] = "英文"
+        d["language"] = "中英双语"
     if not d["language"] and d.get("category"):
         from .catalog import LANG_OF_CATEGORY
 
@@ -133,7 +133,7 @@ def _item_dict(item) -> dict:
     d["selectable"] = bool(d.get("category") in ALLOWED_CATEGORIES
                            and not d.get("exclusion_reason")
                            and d.get("cc_by") is not False)
-    # 展示标签：双语单独标「中英双语」，language 仍为集语言（英文集）
+    # 展示标签与集语言一致（中英双语独立成集）
     d["language_label"] = ("中英双语"
                            if d.get("category") == "EN+ZH bilingual single"
                            else d["language"])

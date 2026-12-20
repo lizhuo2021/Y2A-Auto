@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """选歌规划：排除已用、语言不混排、凑集、集号、剩余估算。
 
-规则（规范第3节）：每集全英文或全中文，集语言由第一首决定，
+规则（规范第3节）：每集全中文/全英文/全中英双语，集语言由第一首决定，
 异语言跳过留给后续期；合成前校验，混排报错停下。
 """
 
@@ -42,7 +42,7 @@ def validate_plan_language(items: Iterable[PoolItem]) -> str:
     langs = {i.language for i in items}
     if len(langs) != 1:
         raise MixedLanguageError(
-            f"语言混排 {sorted(langs)}，拒绝合成（须全英文或全中文）"
+            f"语言混排 {sorted(langs)}，拒绝合成（须全中文/全英文/全中英双语）"
         )
     return langs.pop()
 
@@ -133,7 +133,7 @@ def estimate_remaining(
         and i.category in ALLOWED_CATEGORIES
     ]
     by_language: dict[str, dict] = {}
-    for lang in ("中文", "英文"):
+    for lang in ("中文", "英文", "中英双语"):
         items = [i for i in remaining if i.language == lang]
         by_language[lang] = {
             "videos": len(items),

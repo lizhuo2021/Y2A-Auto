@@ -148,3 +148,69 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 }); 
+// --- 全局通知：macOS 式右上角横幅（整个 Y2A 统一，样式见 style.css） ---
+(function installGlobalToasts() {
+    const META = {
+        success: { title: '成功', icon: 'bi-check-lg', duration: 3000 },
+        danger: { title: '出错了', icon: 'bi-exclamation-lg', duration: 5000 },
+        warning: { title: '注意', icon: 'bi-exclamation-triangle-fill', duration: 5000 },
+        info: { title: '提示', icon: 'bi-info-lg', duration: 4000 },
+    };
+    const normalizeType = (type) => {
+        const t = String(type || 'info').toLowerCase();
+        if (t === 'error') return 'danger';
+        return t in META ? t : 'info';
+    };
+    function toastBox() {
+        let box = document.getElementById('y2aToasts');
+        if (!box) {
+            box = document.createElement('div');
+            box.id = 'y2aToasts';
+            box.className = 'y2a-toasts';
+            box.setAttribute('aria-live', 'polite');
+            document.body.appendChild(box);
+        }
+        return box;
+    }
+    window.showToast = function (message, type) {
+        const kind = normalizeType(type);
+        const meta = META[kind];
+        const toast = document.createElement('div');
+        toast.className = 'y2a-toast y2a-toast-' + kind;
+        toast.setAttribute('role', kind === 'danger' ? 'alert' : 'status');
+        toast.innerHTML = '<span class="y2a-toast-icon"><i class="bi ' + meta.icon + '"></i></span>'
+            + '<span class="y2a-toast-main">'
+            + '<span class="y2a-toast-title">' + meta.title + '</span>'
+            + '<span class="y2a-toast-body d-block"></span></span>'
+            + '<button type="button" class="y2a-toast-close" aria-label="关闭通知">'
+            + '<i class="bi bi-x-lg"></i></button>';
+        toast.querySelector('.y2a-toast-body').textContent = String(message ?? '');
+        let timer = null;
+        const dismiss = () => {
+            if (toast.classList.contains('leaving')) return;
+            clearTimeout(timer);
+            toast.classList.add('leaving');
+            setTimeout(() => toast.remove(), 320);
+        };
+        toast.querySelector('.y2a-toast-close').addEventListener('click', dismiss);
+        toastBox().appendChild(toast);
+        timer = setTimeout(dismiss, meta.duration);
+    };
+    // 兼容旧调用签名 showAlert(type, message)（监控页等）
+    window.showAlert = function (type, message) {
+        window.showToast(message, type);
+    };
+    // Flask flash 消息（base.html 以 JSON 注入）改走横幅，不再顶部占位
+    document.addEventListener('DOMContentLoaded', function () {
+        const node = document.getElementById('y2aFlashMessages');
+        if (!node) return;
+        try {
+            JSON.parse(node.textContent || '[]').forEach(function (entry) {
+                // Flask flash 为 [category, message] 二元组
+                if (Array.isArray(entry)) window.showToast(entry[1], entry[0]);
+                else window.showToast(entry.message, entry.category);
+            });
+        } catch (e) { /* flash 解析失败不阻断页面 */ }
+        node.remove();
+    });
+})();

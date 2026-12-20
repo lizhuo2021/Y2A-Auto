@@ -22,38 +22,8 @@
   // 拖放数据约定：候选池 pool:<video_id>，编排区 plan:<index>
   const DRAG_TYPE = 'application/x-compilation';
 
-  // macOS 式通知横幅：右上角固定定位卡片，多条堆叠，自动消失，可手动关闭
-  const TOAST_META = {
-    success: { title: '成功', icon: 'bi-check-lg', duration: 3000 },
-    danger: { title: '出错了', icon: 'bi-exclamation-lg', duration: 5000 },
-    warning: { title: '注意', icon: 'bi-exclamation-triangle-fill', duration: 5000 },
-    info: { title: '提示', icon: 'bi-info-lg', duration: 4000 },
-  };
-  function showToast(message, type = 'danger') {
-    const meta = TOAST_META[type] || TOAST_META.info;
-    const box = $('compilationToasts');
-    const toast = document.createElement('div');
-    toast.className = `comp-toast comp-toast-${type in TOAST_META ? type : 'info'}`;
-    toast.setAttribute('role', type === 'danger' ? 'alert' : 'status');
-    toast.innerHTML = `<span class="comp-toast-icon"><i class="bi ${meta.icon}"></i></span>
-      <span class="comp-toast-main">
-        <span class="comp-toast-title">${meta.title}</span>
-        <span class="comp-toast-body d-block"></span>
-      </span>
-      <button type="button" class="comp-toast-close" aria-label="关闭通知">
-        <i class="bi bi-x-lg"></i></button>`;
-    toast.querySelector('.comp-toast-body').textContent = message;
-    let timer = null;
-    const dismiss = () => {
-      if (toast.classList.contains('leaving')) return;
-      clearTimeout(timer);
-      toast.classList.add('leaving');
-      setTimeout(() => toast.remove(), 320);
-    };
-    toast.querySelector('.comp-toast-close').addEventListener('click', dismiss);
-    box.appendChild(toast);
-    timer = setTimeout(dismiss, meta.duration);
-  }
+  // 通知走全局 macOS 横幅（main.js window.showToast，整个 Y2A 统一）
+  const showToast = (message, type = 'danger') => window.showToast(message, type);
 
   async function api(path, options = {}) {
     const resp = await fetch(path, {

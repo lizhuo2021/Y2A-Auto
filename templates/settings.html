@@ -2398,13 +2398,13 @@
                                                 </label>
                                                 <div class="form-group mb-3">
                                                     <label for="notify-serverchan-sendkey" class="form-label">SendKey</label>
-                                                    <input type="password" id="notify-serverchan-sendkey" name="NOTIFY_SERVERCHAN_SENDKEY" value="{{ config.get('NOTIFY_SERVERCHAN_SENDKEY', '') }}" class="form-control" autocomplete="off" placeholder="SCT... / sctp... / scx-...">
+                                                    <input type="password" id="notify-serverchan-sendkey" name="NOTIFY_SERVERCHAN_SENDKEY" value="{{ config.get('NOTIFY_SERVERCHAN_SENDKEY', '') }}" class="form-control" autocomplete="off" placeholder="SCTxxxxxxxxxxxxxxxx">
                                                 </div>
                                                 <div class="settings-inline-actions">
                                                     <button type="button" class="btn btn-outline-primary notify-test-btn" data-channel="serverchan">
                                                         <i class="bi bi-send"></i> 发送测试消息
                                                     </button>
-                                                    <span class="help-text">支持 Server酱 Turbo（SCT）、Server酱³（sctp）及 Server酱 Max（scx-），将以标题 + Markdown 正文的形式发送。</span>
+                                                    <span class="help-text">将以标题 + Markdown 正文的形式发送。</span>
                                                 </div>
                                             </div>
                                         </article>
@@ -2687,7 +2687,6 @@
         <input type="hidden" name="hours" id="download-cleanup-hours-input" value="{{ config.get('DOWNLOAD_CLEANUP_HOURS', 72) }}">
     </form>
 
-    <div class="toast-container position-fixed top-0 end-0 p-3" id="settings-toast-container"></div>
 
     <div class="modal fade" id="settings-save-progress-modal" tabindex="-1" aria-labelledby="settings-save-progress-title" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
@@ -2873,12 +2872,12 @@ document.addEventListener('DOMContentLoaded', function () {
                         if (data.status === 'success') {
                             window.location.reload();
                         } else {
-                            alert('重置失败: ' + data.message);
+                            showToast('重置失败: ' + data.message, 'danger');
                         }
                     })
                     .catch(function (error) {
                         console.error('Error:', error);
-                        alert('重置请求发生错误');
+                        showToast('重置请求发生错误', 'danger');
                     });
             });
 
@@ -2976,40 +2975,10 @@ document.addEventListener('DOMContentLoaded', function () {
         syncPreview();
     });
 
-    const settingsToastContainer = document.getElementById('settings-toast-container');
-
+    // 设置页通知走全局 macOS 横幅（main.js window.showToast）
     const showSettingsToast = function (type, message) {
         const text = String(message || '').trim();
-        if (!text || !settingsToastContainer || typeof bootstrap === 'undefined') {
-            return;
-        }
-        const tone = type === 'success'
-            ? 'success'
-            : (type === 'warning' ? 'warning' : (type === 'error' ? 'danger' : 'secondary'));
-        const toastEl = document.createElement('div');
-        toastEl.className = 'toast align-items-center text-bg-' + tone + ' border-0';
-        toastEl.setAttribute('role', 'alert');
-        toastEl.setAttribute('aria-live', 'assertive');
-        toastEl.setAttribute('aria-atomic', 'true');
-
-        const wrapper = document.createElement('div');
-        wrapper.className = 'd-flex';
-        const body = document.createElement('div');
-        body.className = 'toast-body';
-        body.textContent = text;
-        const closeBtn = document.createElement('button');
-        closeBtn.type = 'button';
-        closeBtn.className = 'btn-close btn-close-white me-2 m-auto';
-        closeBtn.setAttribute('data-bs-dismiss', 'toast');
-        closeBtn.setAttribute('aria-label', '关闭');
-        wrapper.appendChild(body);
-        wrapper.appendChild(closeBtn);
-        toastEl.appendChild(wrapper);
-        settingsToastContainer.appendChild(toastEl);
-        toastEl.addEventListener('hidden.bs.toast', function () {
-            toastEl.remove();
-        }, { once: true });
-        bootstrap.Toast.getOrCreateInstance(toastEl, { delay: 4500 }).show();
+        if (text) window.showToast(text, type);
     };
 
     const tgbotTokenCard = document.getElementById('tgbot-token-card');

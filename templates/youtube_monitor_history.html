@@ -91,7 +91,7 @@
         {% if config.last_run_time %}
         <div class="row mt-2">
             <div class="col-12">
-                <strong>最后运行：</strong> {{ config.last_run_time }}
+                <strong>最后运行：</strong> {{ config.last_run_time|shanghai_time }}
             </div>
         </div>
         {% endif %}
@@ -142,7 +142,7 @@
             {% for record in history %}
             <tr>
                 <td>
-                    <small>{{ record.run_time }}</small>
+                    <small>{{ record.run_time|shanghai_time }}</small>
                 </td>
                 <td>
                     <div class="text-truncate-300" title="{{ record.video_title }}">
@@ -392,24 +392,7 @@ function addToTasks(videoId, configId) {
     });
 }
 
-function showAlert(type, message) {
-    const alertDiv = document.createElement('div');
-    alertDiv.className = `alert alert-${type} alert-dismissible fade show`;
-    alertDiv.innerHTML = `
-        ${message}
-        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
-    `;
-    
-    const container = document.querySelector('.container-fluid');
-    container.insertBefore(alertDiv, container.firstChild);
-    
-    // 3秒后自动消失
-    setTimeout(() => {
-        if (alertDiv.parentNode) {
-            alertDiv.remove();
-        }
-    }, 3000);
-}
+// showAlert 走全局 macOS 横幅（main.js window.showAlert）
 
 document.addEventListener('DOMContentLoaded', bindMonitorRunForms);
 </script>

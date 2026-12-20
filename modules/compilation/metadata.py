@@ -46,9 +46,11 @@ def normalize_subtitle_status(language: str, status: str,
 TAGS_EN = ["英文儿歌", "儿歌合集", "英语启蒙", "早教", "亲子"]
 TAGS_EN_ZH_SUBTITLES = ["英文儿歌", "儿歌合集", "中文字幕", "英语启蒙", "早教", "亲子"]
 TAGS_ZH = ["中文儿歌", "儿歌合集", "童谣", "早教", "亲子", "磨耳朵"]
+TAGS_BILINGUAL = ["中英双语", "双语儿歌", "儿歌合集", "英语启蒙", "早教", "亲子"]
 # 抖音最多 5 个话题，每个话题名后加空格才识别
 DOUYIN_TOPICS_EN = ["#英文儿歌 ", "#英语启蒙 ", "#儿歌合集 ", "#早教 ", "#磨耳朵 "]
 DOUYIN_TOPICS_ZH = ["#中文儿歌 ", "#儿歌合集 ", "#童谣 ", "#早教 ", "#磨耳朵 "]
+DOUYIN_TOPICS_BILINGUAL = ["#中英双语 ", "#双语儿歌 ", "#英语启蒙 ", "#儿歌合集 ", "#磨耳朵 "]
 
 DEFAULT_BRAND = "wekiz"  # 标题里的作者品牌名
 DEFAULT_AUTHOR = "wekiz song"  # 署名/转载来源里的作者名
@@ -78,6 +80,8 @@ def build_title(language: str, total_seconds: float, episode_no: int,
 
 
 def tags_for(language: str, zh_subtitles: Optional[bool] = None) -> list[str]:
+    if language == "中英双语":
+        return list(TAGS_BILINGUAL)
     if language != "英文":
         return list(TAGS_ZH)
     return list(TAGS_EN_ZH_SUBTITLES if zh_subtitles_enabled(zh_subtitles)
@@ -85,6 +89,8 @@ def tags_for(language: str, zh_subtitles: Optional[bool] = None) -> list[str]:
 
 
 def douyin_topics(language: str) -> list[str]:
+    if language == "中英双语":
+        return list(DOUYIN_TOPICS_BILINGUAL)
     return list(DOUYIN_TOPICS_EN if language == "英文" else DOUYIN_TOPICS_ZH)
 
 

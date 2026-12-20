@@ -54,6 +54,11 @@
                             </a>
                         </li>
                         <li class="nav-item">
+                            <a class="nav-link {% if request.path.startswith('/compilation') %}active{% endif %}" href="{{ url_for('compilation.index') }}">
+                                <i class="bi bi-collection-play nav-icon"></i> 视频合成
+                            </a>
+                        </li>
+                        <li class="nav-item">
                             <a class="nav-link {% if request.path.startswith('/youtube_monitor') %}active{% endif %}" href="{{ url_for('youtube_monitor_index') }}">
                                 <i class="bi bi-broadcast-pin nav-icon"></i> YouTube监控
                             </a>
@@ -70,16 +75,13 @@
     </header>
     
     <main class="container mt-4">
+        {# flash 消息走全局 macOS 式右上角横幅（main.js），不在顶部占位推页面 #}
         {% with messages = get_flashed_messages(with_categories=true) %}
             {% if messages %}
-                <div class="flash-messages">
-                    {% for category, message in messages %}
-                        <div class="alert alert-{{ category }}">{{ message }}</div>
-                    {% endfor %}
-                </div>
+                <script type="application/json" id="y2aFlashMessages">{{ messages | tojson | safe }}</script>
             {% endif %}
         {% endwith %}
-        
+
         {% block content %}{% endblock %}
     </main>
     

@@ -19,12 +19,12 @@ from typing import Callable, Iterable, Optional
 from modules.time_display import format_utc_as_shanghai
 
 ALLOWED_CATEGORIES = {"Chinese single", "English single", "EN+ZH bilingual single"}
-NEEDS_SUBS_CATEGORIES = {"English single", "EN+ZH bilingual single"}
-# 集语言：中文单曲=中文集；英文单曲/英中双语=英文集（规范第3节）
+NEEDS_SUBS_CATEGORIES = {"English single"}  # 双语自带中文，不烧字幕
+# 集语言三类（zhuo 2026-12-20 定）：中文集/英文集/中英双语集，互不混编
 LANG_OF_CATEGORY = {
     "Chinese single": "中文",
     "English single": "英文",
-    "EN+ZH bilingual single": "英文",
+    "EN+ZH bilingual single": "中英双语",
 }
 CC_BY_LICENSE = "Creative Commons Attribution license (reuse allowed)"
 
@@ -478,7 +478,7 @@ def classify_with_reason(
     # 即判双语，优先于 catalog 的英文/中文单曲提示（wekiz 双语单曲
     # 标题全英文，不认标记就会误归纯英文）。
     if is_bilingual_text(title, description) or hints == {"zh", "en"}:
-        return "EN+ZH bilingual single", "英文", ""
+        return "EN+ZH bilingual single", "中英双语", ""
     if category_hint in ALLOWED_CATEGORIES:
         return category_hint, LANG_OF_CATEGORY[category_hint], ""
     if "中文版" in title or "国语" in title or "中文儿歌" in title:
@@ -769,9 +769,9 @@ def sync_monitor_pool(state, db_path: Optional[str] = None) -> dict:
                                           row.get("description") or "") \
                     and not _COMPILATION_RE.search(row.get("title") or "") \
                     and float(row.get("duration") or 0) <= MAX_SINGLE_DURATION_S:
-                # 存量误归纯英文/中文的中英双语单曲改类（集语言仍归英文集）
+                # 存量误归纯英文/中文的中英双语单曲改类（双语独立成集）
                 fixes.append({**row, "category": "EN+ZH bilingual single",
-                              "language": "英文", "exclusion_reason": "",
+                              "language": "中英双语", "exclusion_reason": "",
                               "force_classification": True})
         if fixes:
             state.upsert_pool_items(fixes)

@@ -114,34 +114,7 @@
   .comp-detail-progress { margin-bottom:1rem; }
   .comp-detail-progress .comp-progress { max-width:none; }
 
-  /* macOS 式通知横幅：右上角固定定位，不占文档流，页面不跳动 */
-  .comp-toasts { position:fixed; top:1rem; right:1rem; z-index:2000; display:flex;
-    flex-direction:column; gap:.625rem; width:340px; max-width:calc(100vw - 2rem);
-    pointer-events:none; }
-  .comp-toast { pointer-events:auto; display:flex; gap:.75rem; align-items:flex-start;
-    padding:.8rem .9rem; border-radius:1rem; color:#1d1d1f;
-    background:rgba(246,246,248,.78); border:1px solid rgba(0,0,0,.08);
-    box-shadow:0 12px 32px rgba(0,0,0,.18), 0 2px 8px rgba(0,0,0,.10);
-    backdrop-filter:blur(20px) saturate(180%); -webkit-backdrop-filter:blur(20px) saturate(180%);
-    animation:comp-toast-in .35s cubic-bezier(.21,1.02,.73,1) both; }
-  .comp-toast.leaving { animation:comp-toast-out .3s ease-in both; }
-  @keyframes comp-toast-in { from { opacity:0; transform:translateX(110%); }
-    to { opacity:1; transform:translateX(0); } }
-  @keyframes comp-toast-out { from { opacity:1; transform:translateX(0); }
-    to { opacity:0; transform:translateX(110%); } }
-  .comp-toast-icon { flex:0 0 auto; width:2rem; height:2rem; border-radius:.55rem;
-    display:flex; align-items:center; justify-content:center; color:#fff; font-size:1.05rem; }
-  .comp-toast-success .comp-toast-icon { background:linear-gradient(180deg,#34c759,#28a745); }
-  .comp-toast-danger .comp-toast-icon { background:linear-gradient(180deg,#ff5f57,#e03131); }
-  .comp-toast-warning .comp-toast-icon { background:linear-gradient(180deg,#ffcc02,#f5a623); }
-  .comp-toast-info .comp-toast-icon { background:linear-gradient(180deg,#0a84ff,#0066d6); }
-  .comp-toast-main { flex:1 1 auto; min-width:0; }
-  .comp-toast-title { font-size:.85rem; font-weight:600; line-height:1.3; }
-  .comp-toast-body { font-size:.82rem; line-height:1.4; color:#3a3a3c; word-break:break-word; }
-  .comp-toast-close { flex:0 0 auto; border:0; background:transparent; color:#8e8e93;
-    font-size:.95rem; line-height:1; padding:.1rem; cursor:pointer; opacity:0; transition:opacity .15s; }
-  .comp-toast:hover .comp-toast-close { opacity:1; }
-  .comp-toast-close:hover { color:#1d1d1f; }
+  /* 通知走全局 macOS 横幅（style.css .y2a-toast） */
 </style>
 {% endblock %}
 
@@ -157,8 +130,6 @@
             <i class="bi bi-magic"></i> 自动选一集</button>
     </span>
 </div>
-
-<div id="compilationToasts" class="comp-toasts" aria-live="polite"></div>
 
 <!-- 监控作者同步详情：默认收起，只显示一行摘要 -->
 <details class="comp-monitor" id="monitorDetails">

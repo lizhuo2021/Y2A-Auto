@@ -103,6 +103,21 @@ class CompilationRoutesTest(unittest.TestCase):
         # 开始合成成功后清空本集编排
         self.assertIn("编排已清空", js)
         self.assertIn("中英双语", html)  # 语言筛选含双语
+        # 全局通知统一 macOS 横幅：main.js 全局入口 + style.css 样式，
+        # flash 不再顶部占位，合成页不再自带一套
+        main_js = pathlib.Path("static/js/main.js").read_text(encoding="utf-8")
+        self.assertIn("window.showToast", main_js)
+        self.assertIn("window.showAlert", main_js)
+        self.assertIn("y2aFlashMessages", main_js)
+        css = pathlib.Path("static/css/style.css").read_text(encoding="utf-8")
+        self.assertIn(".y2a-toasts", css)
+        base = pathlib.Path("templates/base.html").read_text(encoding="utf-8")
+        self.assertIn("y2aFlashMessages", base)
+        self.assertNotIn("flash-messages", base)
+        self.assertNotIn("comp-toast", html)
+        for name in ("youtube_monitor.html", "youtube_monitor_history.html"):
+            tpl = pathlib.Path("templates", name).read_text(encoding="utf-8")
+            self.assertNotIn("function showAlert", tpl, name)
         self.assertNotIn("目标约30分钟", js)
 
     def test_pool_filter_and_hide_non_cc(self):
@@ -120,7 +135,7 @@ class CompilationRoutesTest(unittest.TestCase):
         self.assertEqual([i["video_id"] for i in bi["items"]], ["bi1"])
         self.assertEqual(bi["items"][0]["category"], "EN+ZH bilingual single")
         self.assertEqual(bi["items"][0]["language_label"], "中英双语")
-        self.assertEqual(bi["items"][0]["language"], "英文")  # 集语言归英文集
+        self.assertEqual(bi["items"][0]["language"], "中英双语")  # 双语独立成集
         en = self.client.get("/compilation/api/pool?language=英文").get_json()
         self.assertEqual([i["video_id"] for i in en["items"]], ["en1"])
 

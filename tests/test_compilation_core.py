@@ -33,9 +33,19 @@ class PlannerTests(unittest.TestCase):
         with self.assertRaises(MixedLanguageError):
             validate_plan_language(items)
 
-    def test_bilingual_counts_as_english(self):
-        items = [item("a", "English single"), item("b", "EN+ZH bilingual single")]
-        self.assertEqual(validate_plan_language(items), "英文")
+    def test_bilingual_is_own_episode_language(self):
+        # 双语单独成集（zhuo 2026-12-20 定），不与纯英文/纯中文混编
+        items = [item("a", "EN+ZH bilingual single"),
+                 item("b", "EN+ZH bilingual single")]
+        self.assertEqual(validate_plan_language(items), "中英双语")
+        with self.assertRaises(MixedLanguageError):
+            validate_plan_language(
+                [item("a", "English single"),
+                 item("b", "EN+ZH bilingual single")])
+        with self.assertRaises(MixedLanguageError):
+            validate_plan_language(
+                [item("a", "Chinese single"),
+                 item("b", "EN+ZH bilingual single")])
 
     def test_plan_first_song_decides_language_and_skips_other(self):
         pool = [
@@ -106,6 +116,13 @@ class MetadataTests(unittest.TestCase):
             build_title("英文", 39 * 60 + 31, 2, zh_subtitles=True),
             "英文儿歌合集｜wekiz 经典启蒙儿歌40分钟超长版 第2集 中文字幕")
         self.assertIn("中文字幕", tags_for("英文", zh_subtitles=True))
+
+    def test_title_bilingual_episode(self):
+        self.assertEqual(
+            build_title("中英双语", 30 * 60, 3),
+            "中英双语儿歌合集｜wekiz 经典启蒙儿歌30分钟超长版 第3集")
+        self.assertIn("中英双语", tags_for("中英双语"))
+        self.assertIn("#中英双语 ", douyin_caption("标题", "中英双语"))
 
     def test_douyin_caption_five_topics_each_trailing_space(self):
         caption = douyin_caption("标题", "中文")
