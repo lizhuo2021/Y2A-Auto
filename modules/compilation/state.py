@@ -97,6 +97,11 @@ class CompilationState:
                 cc_by INTEGER DEFAULT 0,
                 checked_at TEXT DEFAULT ''
             );
+            CREATE TABLE IF NOT EXISTS compilation_single_posted (
+                video_id TEXT PRIMARY KEY,
+                task_id TEXT DEFAULT '',
+                synced_at TEXT DEFAULT ''
+            );
             CREATE TABLE IF NOT EXISTS compilation_permanent_skip (
                 video_id TEXT PRIMARY KEY,
                 reason TEXT DEFAULT '',
@@ -109,7 +114,7 @@ class CompilationState:
         c.commit()
         # 阶段3页面需要：字幕状态与失败原因（旧库补列）
         cols = {r[1] for r in c.execute("PRAGMA table_info(compilation_episodes)")}
-        for col in ("subtitle_status", "error_message"):
+        for col in ("subtitle_status", "error_message", "metadata_json"):
             if col not in cols:
                 c.execute(f"ALTER TABLE compilation_episodes ADD COLUMN {col} TEXT DEFAULT ''")
         c.commit()
@@ -221,7 +226,52 @@ class CompilationState:
             f"WHERE e.status IN ({placeholders})",
             OCCUPYING_STATUSES,
         ).fetchall()
+        return {r["video_id"] for r in rows} | self.single_posted_ids()
+
+    # ---- 单条投稿同步标记 ----
+    def sync_single_posted(self, entries) -> int:
+        """entries: [(video_id, task_id)]，返回同步后总数。"""
+        now = _now_iso()
+        for vid, task_id in entries:
+            if vid:
+                self._conn.execute(
+                    "INSERT INTO compilation_single_posted VALUES (?, ?, ?) "
+                    "ON CONFLICT(video_id) DO UPDATE SET task_id=excluded.task_id, "
+                    "synced_at=excluded.synced_at", (vid, task_id or "", now))
+        self._conn.commit()
+        return len(self.single_posted_ids())
+
+    def single_posted_ids(self) -> set[str]:
+        try:
+            rows = self._conn.execute(
+                "SELECT video_id FROM compilation_single_posted").fetchall()
+        except Exception:
+            return set()
         return {r["video_id"] for r in rows}
+
+    # ---- 往期编辑 ----
+    def update_episode_fields(self, episode_no: int, **fields) -> None:
+        allowed = {"title", "bvid", "status", "subtitle_status", "error_message",
+                   "output_dir", "video_path", "metadata_json", "published_at",
+                   "total_duration", "language"}
+        sets = {k: v for k, v in fields.items() if k in allowed}
+        if not sets:
+            return
+        if "status" in sets and sets["status"] not in EPISODE_STATUSES:
+            raise ValueError(f"未知期状态: {sets['status']}")
+        sql = ", ".join(f"{k}=?" for k in sets)
+        self._conn.execute(
+            f"UPDATE compilation_episodes SET {sql}, updated_at=? WHERE episode=?",
+            (*sets.values(), _now_iso(), int(episode_no)))
+        self._conn.commit()
+
+    def unmark_published(self, episode_no: int) -> str:
+        ep = self.get_episode(episode_no)
+        if ep is None:
+            raise ValueError(f"第{episode_no}期不存在")
+        status = "built" if ep.get("output_dir") else "planned"
+        self.update_episode_fields(episode_no, status=status, published_at="")
+        return status
 
     # ---- pool / license / skip ----
     def upsert_pool_items(self, items: Iterable) -> None:

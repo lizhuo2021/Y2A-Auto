@@ -15,7 +15,7 @@
     <div class="col-lg-5 mb-4">
         <div class="card">
             <div class="card-header d-flex justify-content-between align-items-center">
-                <span><i class="bi bi-music-note-list"></i> 候选池</span>
+                <span><i class="bi bi-music-note-list"></i> 候选池 <small class="text-muted" id="syncInfo"></small></span>
                 <button class="btn btn-sm btn-outline-primary" id="autoPlanBtn">按规则自动选一期</button>
             </div>
             <div class="card-body">
@@ -78,6 +78,73 @@
                 </tr></thead>
                 <tbody id="episodeRows"></tbody>
             </table>
+        </div>
+        <!-- 往期详情/编辑 -->
+        <div id="episodeDetailBox" class="d-none border-top pt-3 mt-3">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <h5 id="detailTitle">往期详情</h5>
+                <span class="badge bg-secondary" id="detailStatus"></span>
+            </div>
+            <div id="detailReadonlyAlert" class="alert alert-info d-none">
+                本期已投稿：曲目只读（防状态错乱），元数据/封面/发布信息仍可编辑。
+            </div>
+            <div class="row">
+                <div class="col-lg-6">
+                    <h6>元数据（全可编辑）</h6>
+                    <label class="form-label">标题</label>
+                    <input class="form-control mb-2" id="metaTitle">
+                    <div class="row g-2">
+                        <div class="col-4"><label class="form-label">分类分区ID</label>
+                            <input class="form-control" id="metaPartition" type="number"></div>
+                        <div class="col-8"><label class="form-label">转载来源</label>
+                            <input class="form-control" id="metaSource"></div>
+                    </div>
+                    <label class="form-label mt-2">标签（逗号分隔）</label>
+                    <input class="form-control mb-2" id="metaTags">
+                    <label class="form-label">简介</label>
+                    <textarea class="form-control mb-2" id="metaDescription" rows="6"></textarea>
+                    <label class="form-label">抖音文案（话题≤5，每个话题后加空格）</label>
+                    <textarea class="form-control mb-2" id="metaDouyin" rows="3"></textarea>
+                    <button class="btn btn-primary btn-sm" id="saveMetaBtn">保存元数据</button>
+                    <span class="text-muted ms-2" id="metaWarnings"></span>
+                </div>
+                <div class="col-lg-6">
+                    <h6>封面（横版 1600×1200 / 竖版 1200×1600）</h6>
+                    <div class="d-flex gap-3 mb-3">
+                        <figure class="text-center">
+                            <img id="coverHorizontal" style="width:200px" alt="横版封面">
+                            <figcaption class="small text-muted">横版</figcaption>
+                            <label class="btn btn-sm btn-outline-info">替换<input type="file" accept="image/*" class="d-none" id="coverHorizontalFile"></label>
+                            <button class="btn btn-sm btn-outline-secondary" data-restore="horizontal">恢复抽帧</button>
+                        </figure>
+                        <figure class="text-center">
+                            <img id="coverVertical" style="height:200px" alt="竖版封面">
+                            <figcaption class="small text-muted">竖版</figcaption>
+                            <label class="btn btn-sm btn-outline-info">替换<input type="file" accept="image/*" class="d-none" id="coverVerticalFile"></label>
+                            <button class="btn btn-sm btn-outline-secondary" data-restore="vertical">恢复抽帧</button>
+                        </figure>
+                    </div>
+                    <h6>翻译 / 字幕</h6>
+                    <div id="subtitleInfo" class="mb-2"></div>
+                    <button class="btn btn-sm btn-outline-warning mb-2" id="retranslateBtn">重新翻译/烧录</button>
+                    <details><summary>中文字幕文本</summary>
+                        <pre id="subtitleText" class="bg-light p-2" style="max-height:240px;overflow:auto;white-space:pre-wrap"></pre>
+                    </details>
+                    <h6 class="mt-3">发布</h6>
+                    <div class="input-group mb-2">
+                        <span class="input-group-text">BV号</span>
+                        <input class="form-control" id="pubBvid" placeholder="手动投稿后回填">
+                    </div>
+                    <div class="d-flex gap-2 flex-wrap">
+                        <button class="btn btn-sm btn-success" id="detailPublishBtn">页面内投稿</button>
+                        <button class="btn btn-sm btn-outline-secondary" id="markPubBtn">标已投稿</button>
+                        <button class="btn btn-sm btn-outline-danger" id="unmarkPubBtn">取消已投稿标记</button>
+                        <button class="btn btn-sm btn-outline-primary" id="loadPlanBtn">载入编排区改曲目</button>
+                    </div>
+                    <h6 class="mt-3">曲目</h6>
+                    <ol id="detailTracks" class="small"></ol>
+                </div>
+            </div>
         </div>
         <div id="postingInfoBox" class="d-none">
             <div class="d-flex justify-content-between align-items-center">

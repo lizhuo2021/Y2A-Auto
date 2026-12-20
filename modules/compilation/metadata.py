@@ -150,3 +150,39 @@ def posting_info_text(meta: dict) -> str:
         f"简介：\n{meta['description']}\n\n"
         f"抖音文案：\n{meta['douyin_caption']}\n"
     )
+
+
+def validate_metadata_edit(meta: dict, language: str = "") -> tuple[list[str], list[str]]:
+    """人工编辑元数据校验，返回 (errors, warnings)。
+
+    红线：转载来源非空、标题非空、分区为正整数、抖音话题≤5且每个话题后带空格。
+    标题语言前缀不符只警告（允许人工改，如双语例外标题）。
+    """
+    import re
+
+    errors: list[str] = []
+    warnings: list[str] = []
+    if not (meta.get("title") or "").strip():
+        errors.append("标题不能为空")
+    elif language and not meta["title"].strip().startswith(f"{language}儿歌合集"):
+        warnings.append(f"标题未以「{language}儿歌合集」开头，与规范格式不一致（已允许人工修改）")
+    if not (meta.get("source") or "").strip():
+        errors.append("转载来源不能为空（B站报 21021）")
+    try:
+        if int(meta.get("partition_id")) <= 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        errors.append("分类分区ID必须是正整数")
+    if not [t for t in (meta.get("tags") or []) if str(t).strip()]:
+        warnings.append("标签为空")
+    caption = meta.get("douyin_caption") or ""
+    topics = re.findall(r"#[^\s#]+", caption)
+    if len(topics) > 5:
+        errors.append(f"抖音话题 {len(topics)} 个，超过上限 5 个")
+    for m in re.finditer(r"#[^\s#]+", caption):
+        if m.end() >= len(caption) or caption[m.end()] != " ":
+            errors.append(f"抖音话题 {m.group()} 后缺少空格，抖音无法识别")
+            break
+    if caption and not topics:
+        warnings.append("抖音文案没有话题")
+    return errors, warnings

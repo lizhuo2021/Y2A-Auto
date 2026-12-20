@@ -6,6 +6,7 @@
   let plan = []; // 已选歌曲（顺序即合成顺序）
   let episodeNo = null;
   let pollTimer = null;
+  let detailEpisode = null;
 
   const $ = (id) => document.getElementById(id);
   const fmtDur = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
@@ -114,7 +115,7 @@
       const cc = item.cc_by === true ? '<span class="badge bg-success">CC BY</span>'
         : '<span class="badge bg-warning text-dark">未核验</span>';
       row.innerHTML = `<input type="checkbox" class="form-check-input" ${checked ? 'checked' : ''}
-          ${item.used ? 'disabled' : ''}>
+          ${item.used && !checked ? 'disabled' : ''}>
         <span class="flex-grow-1">${item.title}<br>
         <small class="text-muted">${item.channel || ''} · ${item.language} · ${fmtDur(item.duration || 0)}
         ${item.used ? '· 已用' : ''}</small></span>${cc}`;
@@ -137,6 +138,7 @@
     });
     const data = await api(`/compilation/api/pool?${params}`);
     pool = data.items;
+    $('syncInfo').textContent = `已同步单条投稿 ${data.synced_single_count ?? 0} 首（自动排除）`;
     episodeNo = data.next_episode;
     const authorSel = $('filterAuthor');
     const current = authorSel.value;
@@ -170,6 +172,9 @@
         b.onclick = fn;
         ops.appendChild(b);
       };
+      mkBtn('详情/编辑', 'btn-primary', () => openDetail(ep.episode));
+      mkBtn(ep.status === 'published' ? '曲目只读' : '载入编排', 'btn-outline-dark',
+        () => loadPlan(ep.episode), ep.status === 'published' || ep.status === 'building');
       mkBtn('投稿信息', 'btn-outline-primary', async () => {
         const info = await api(`/compilation/api/episodes/${ep.episode}/posting-info`);
         $('postingInfoText').textContent = info.posting_info;
@@ -220,6 +225,134 @@
       pollTimer = null;
     }
   }
+
+  async function loadPlan(epNo) {
+    try {
+      const data = await api(`/compilation/api/episodes/${epNo}/load-plan`,
+        { method: 'POST', body: '{}' });
+      plan = data.items;
+      episodeNo = data.episode;
+      renderPlan(); renderPool();
+      showAlert(`第${epNo}期已载入编排区，可拖放改顺序后保存/重新合成`, 'success');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (e) { showAlert(e.message); }
+  }
+
+  async function openDetail(epNo) {
+    try {
+      const d = await api(`/compilation/api/episodes/${epNo}`);
+      detailEpisode = epNo;
+      const ep = d.episode; const meta = d.metadata;
+      $('episodeDetailBox').classList.remove('d-none');
+      $('detailTitle').textContent = `第${epNo}期详情/编辑（${ep.language}）`;
+      $('detailStatus').textContent = ep.status + (ep.bvid ? ` · ${ep.bvid}` : '');
+      $('detailReadonlyAlert').classList.toggle('d-none', ep.status !== 'published');
+      $('metaTitle').value = meta.title || '';
+      $('metaPartition').value = meta.partition_id ?? '';
+      $('metaSource').value = meta.source || '';
+      $('metaTags').value = (meta.tags || []).join(', ');
+      $('metaDescription').value = meta.description || '';
+      $('metaDouyin').value = meta.douyin_caption || '';
+      $('metaWarnings').textContent = '';
+      const bust = `?t=${Date.now()}`;
+      $('coverHorizontal').src = d.covers.horizontal
+        ? `/compilation/api/episodes/${epNo}/cover/horizontal${bust}` : '';
+      $('coverVertical').src = d.covers.vertical
+        ? `/compilation/api/episodes/${epNo}/cover/vertical${bust}` : '';
+      const sub = d.subtitle;
+      $('subtitleInfo').innerHTML =
+        `状态：<strong>${sub.status || '-'}</strong>` +
+        (sub.total_tracks != null ? ` · 有字幕 ${sub.with_subtitle}/${sub.total_tracks} 首` : '') +
+        (sub.missing && sub.missing.length
+          ? `<br><span class="text-warning">缺字幕歌曲：${sub.missing.join(', ')}</span>` : '');
+      $('subtitleText').textContent = sub.zh_text || '（无中文字幕文件）';
+      $('retranslateBtn').disabled = ep.language !== '英文'
+        || ep.status === 'published' || ep.status === 'building';
+      $('pubBvid').value = ep.bvid || '';
+      $('detailPublishBtn').disabled = !ep.can_publish;
+      $('loadPlanBtn').disabled = !d.can_load_plan;
+      $('detailTracks').innerHTML = (ep.items || []).map((t) =>
+        `<li>${t.title} <small class="text-muted">${fmtDur(t.duration || 0)}</small></li>`).join('');
+      $('postingInfoText').textContent = d.posting_info;
+      $('postingInfoBox').classList.remove('d-none');
+      $('episodeDetailBox').scrollIntoView({ behavior: 'smooth' });
+    } catch (e) { showAlert(e.message); }
+  }
+
+  $('saveMetaBtn').onclick = async () => {
+    try {
+      const r = await api(`/compilation/api/episodes/${detailEpisode}/metadata`, {
+        method: 'POST',
+        body: JSON.stringify({
+          title: $('metaTitle').value,
+          partition_id: Number($('metaPartition').value),
+          source: $('metaSource').value,
+          tags: $('metaTags').value,
+          description: $('metaDescription').value,
+          douyin_caption: $('metaDouyin').value,
+        }),
+      });
+      $('metaWarnings').textContent = (r.warnings || []).join('；');
+      $('postingInfoText').textContent = r.posting_info;
+      showAlert('元数据已保存并同步成品文件', 'success');
+      loadEpisodes();
+    } catch (e) { showAlert(e.message); }
+  };
+  $('loadPlanBtn').onclick = () => loadPlan(detailEpisode);
+  $('retranslateBtn').onclick = async () => {
+    if (!confirm('重新翻译/烧录会重跑合成管线，确认？')) return;
+    try {
+      await api(`/compilation/api/episodes/${detailEpisode}/retranslate`,
+        { method: 'POST', body: '{}' });
+      showAlert('开始重新翻译/烧录，状态自动刷新', 'success');
+      loadEpisodes();
+    } catch (e) { showAlert(e.message); }
+  };
+  $('detailPublishBtn').onclick = async () => {
+    if (!confirm(`确认投稿第${detailEpisode}期？请先核对元数据。`)) return;
+    try {
+      const r = await api(`/compilation/api/episodes/${detailEpisode}/publish`,
+        { method: 'POST', body: '{}' });
+      showAlert(`投稿成功 ${r.bvid || ''}`, 'success');
+      loadEpisodes(); openDetail(detailEpisode);
+    } catch (e) { showAlert(e.message); }
+  };
+  $('markPubBtn').onclick = async () => {
+    await api(`/compilation/api/episodes/${detailEpisode}/publication`, {
+      method: 'POST',
+      body: JSON.stringify({ mark_published: true, bvid: $('pubBvid').value }),
+    });
+    showAlert('已标已投稿', 'success'); loadEpisodes(); openDetail(detailEpisode);
+  };
+  $('unmarkPubBtn').onclick = async () => {
+    await api(`/compilation/api/episodes/${detailEpisode}/publication`, {
+      method: 'POST',
+      body: JSON.stringify({ unmark: true, bvid: $('pubBvid').value }),
+    });
+    showAlert('已取消已投稿标记', 'success'); loadEpisodes(); openDetail(detailEpisode);
+  };
+  [['coverHorizontalFile', 'horizontal'], ['coverVerticalFile', 'vertical']]
+    .forEach(([id, orientation]) => {
+      $(id).onchange = async () => {
+        const form = new FormData();
+        form.append('cover', $(id).files[0]);
+        const resp = await fetch(
+          `/compilation/api/episodes/${detailEpisode}/cover/${orientation}`,
+          { method: 'POST', headers: { 'X-CSRF-Token': csrf }, body: form });
+        const r = await resp.json().catch(() => ({}));
+        if (!resp.ok || r.success === false) showAlert(r.message || '封面替换失败');
+        else { showAlert('封面已替换', 'success'); openDetail(detailEpisode); }
+      };
+    });
+  document.querySelectorAll('[data-restore]').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api(`/compilation/api/episodes/${detailEpisode}/cover/${b.dataset.restore}/restore`,
+          { method: 'POST', body: '{}' });
+        showAlert('已恢复抽帧兜底封面', 'success'); openDetail(detailEpisode);
+      } catch (e) { showAlert(e.message); }
+    };
+  });
 
   $('filterLanguage').onchange = loadPool;
   $('filterAuthor').onchange = loadPool;

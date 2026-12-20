@@ -344,6 +344,11 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
         cover_vertical_path=cover_vertical_path, total_seconds=total,
     )
     meta["subtitle_status"] = subtitle_status
+    if subtitle_srt and os.path.exists(subtitle_srt):
+        # 中文字幕文本落成品目录，页面可查看/核对（五件套之外）
+        zh_copy = os.path.join(output_dir, f"{stem}-中文字幕.srt")
+        shutil.copyfile(subtitle_srt, zh_copy)
+        meta["subtitle_path"] = zh_copy
     if subtitle_report:
         meta["subtitle_report"] = subtitle_report
     metadata_path = os.path.join(output_dir, f"{stem}-metadata.json")
