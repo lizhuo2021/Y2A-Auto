@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """合集命令行入口：python -m modules.compilation --dry-run/--build-only/--publish
 
-- --dry-run：从监控作者池+候选池规划下一期，只打印不下载不合成
+- --dry-run：从监控作者池+候选池规划下一集，只打印不下载不合成
 - --build-only：规划并合成成品五件套，不投稿（默认行为）
 - --publish：合成后显式投稿（或对已 built 的 metadata 投稿）
 - --import-legacy PATH：导入旧 state.json
@@ -45,7 +45,7 @@ def main(argv=None) -> int:
     mode.add_argument("--dry-run", action="store_true", help="只规划打印")
     mode.add_argument("--build-only", action="store_true", help="合成不投稿（默认）")
     mode.add_argument("--publish", action="store_true", help="合成后显式投稿")
-    ap.add_argument("--episode", type=int, default=0, help="期号，0=自动下一期")
+    ap.add_argument("--episode", type=int, default=0, help="集号，0=自动下一集")
     ap.add_argument("--output-root", default="", help="成品根目录")
     ap.add_argument("--catalog", default="", help="catalog 快照 JSON 路径")
     ap.add_argument("--import-legacy", default="", help="旧 state.json 路径")
@@ -75,7 +75,7 @@ def main(argv=None) -> int:
             print("无可用歌曲，无法规划")
             return 1
         title = build_title(plan["language"], plan["total_duration"], ep_no)
-        print(f"第{ep_no}期 {plan['language']} {len(plan['items'])}首 "
+        print(f"第{ep_no}集 {plan['language']} {len(plan['items'])}首 "
               f"{plan['total_duration']/60:.1f}分钟 标题: {title}")
         for i in plan["items"]:
             print(f"  {i.video_id} [{i.category}] {i.title} cc_by={i.cc_by}")

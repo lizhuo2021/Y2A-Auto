@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""选歌规划：排除已用、语言不混排、凑期、期号、剩余估算。
+"""选歌规划：排除已用、语言不混排、凑集、集号、剩余估算。
 
-规则（规范第3节）：每期全英文或全中文，期语言由第一首决定，
+规则（规范第3节）：每集全英文或全中文，集语言由第一首决定，
 异语言跳过留给后续期；合成前校验，混排报错停下。
 """
 
@@ -11,14 +11,14 @@ from typing import Iterable, Optional
 
 from .catalog import ALLOWED_CATEGORIES, LANG_OF_CATEGORY, PoolItem
 
-# zhuo 2026-12-20 定：每期约 30 分钟（15 首左右），28~33 分钟窗口
+# zhuo 2026-12-20 定：每集约 30 分钟（15 首左右），28~33 分钟窗口
 TARGET_S = 30 * 60
 MIN_S = 28 * 60
 MAX_S = 33 * 60
 
 
 class MixedLanguageError(ValueError):
-    """一期里混入了异语言歌曲。"""
+    """一集里混入了异语言歌曲。"""
 
 
 def episode_language(items: Iterable[PoolItem]) -> Optional[str]:
@@ -27,7 +27,7 @@ def episode_language(items: Iterable[PoolItem]) -> Optional[str]:
 
 
 def validate_plan_language(items: Iterable[PoolItem]) -> str:
-    """校验不混排，返回期语言；混排抛 MixedLanguageError，空计划抛 ValueError。"""
+    """校验不混排，返回集语言；混排抛 MixedLanguageError，空计划抛 ValueError。"""
     items = list(items)
     if not items:
         raise ValueError("空计划：没有歌曲")
@@ -57,7 +57,7 @@ def plan_episode(
     min_s: float = MIN_S,
     max_s: float = MAX_S,
 ) -> Optional[dict]:
-    """按池顺序凑一期。已用/永久跳过/非 CC BY（cc_by=False）一律排除。
+    """按池顺序凑一集。已用/永久跳过/非 CC BY（cc_by=False）一律排除。
 
     cc_by=None（未核验）的可入计划但记入 unverified，构建前必须核验完。
     池为空或无可用歌曲时返回 None。
@@ -122,7 +122,7 @@ def estimate_remaining(
     min_s: float = MIN_S,
     max_s: float = MAX_S,
 ) -> dict:
-    """剩余可做期数估算，分语言模拟（修现脚本 --plan-all 不分语言的偏差）。"""
+    """剩余可做集数估算，分语言模拟（修现脚本 --plan-all 不分语言的偏差）。"""
     used = set(used_ids)
     skip = set(skip_ids)
     remaining = [
@@ -155,7 +155,7 @@ def estimate_remaining(
 
 
 def next_episode_number(episodes: Iterable[dict]) -> int:
-    """当前要处理的期号：已 built/uploading 未 published 的优先，否则下一个新期。"""
+    """当前要处理的集号：已 built/uploading 未 published 的优先，否则下一个新集。"""
     eps = sorted(episodes, key=lambda e: int(e["episode"]))
     for ep in eps:
         if ep.get("status") in ("built", "uploading"):

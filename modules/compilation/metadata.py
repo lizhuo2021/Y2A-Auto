@@ -26,7 +26,7 @@ def zh_subtitles_enabled(value: Optional[bool] = None) -> bool:
 
 def initial_subtitle_status(language: str,
                             zh_subtitles: Optional[bool] = None) -> str:
-    """新期字幕状态：英文期开关关=skipped（不处理），开=pending；中文期 not_needed。"""
+    """新集字幕状态：英文集开关关=skipped（不处理），开=pending；中文集 not_needed。"""
     if language != "英文":
         return "not_needed"
     return "pending" if zh_subtitles_enabled(zh_subtitles) else "skipped"
@@ -34,7 +34,7 @@ def initial_subtitle_status(language: str,
 
 def normalize_subtitle_status(language: str, status: str,
                               zh_subtitles: Optional[bool] = None) -> str:
-    """存量状态归一：开关关时英文期 pending/空 -> skipped（可投稿，如第2期）。"""
+    """存量状态归一：开关关时英文集 pending/空 -> skipped（可投稿，如第2集）。"""
     if language == "英文" and not zh_subtitles_enabled(zh_subtitles) \
             and status in ("", "pending"):
         return "skipped"
@@ -64,13 +64,13 @@ def fmt_ts(seconds: float) -> str:
 def build_stem(language: str, total_seconds: float, episode_no: int, brand: str = DEFAULT_BRAND) -> str:
     """视频名/目录名/文件名前缀：分钟数=实际时长四舍五入。"""
     minutes = round(total_seconds / 60)
-    return f"{language}儿歌合集｜{brand} 经典启蒙儿歌{minutes}分钟超长版 第{episode_no}期"
+    return f"{language}儿歌合集｜{brand} 经典启蒙儿歌{minutes}分钟超长版 第{episode_no}集"
 
 
 def build_title(language: str, total_seconds: float, episode_no: int,
                 brand: str = DEFAULT_BRAND,
                 zh_subtitles: Optional[bool] = None) -> str:
-    """B站标题：仅中文字幕开关开时英文期加「中文字幕」后缀。"""
+    """B站标题：仅中文字幕开关开时英文集加「中文字幕」后缀。"""
     title = build_stem(language, total_seconds, episode_no, brand)
     if language == "英文" and zh_subtitles_enabled(zh_subtitles):
         title += " 中文字幕"
@@ -139,7 +139,7 @@ def build_metadata(
     total_seconds: Optional[float] = None,
     zh_subtitles: Optional[bool] = None,
 ) -> dict:
-    """组装一期 metadata（与现脚本 -metadata.json 字段兼容，另加 source）。"""
+    """组装一集 metadata（与现脚本 -metadata.json 字段兼容，另加 source）。"""
     chapters = build_chapters(items)
     total = (
         float(total_seconds)

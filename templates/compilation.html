@@ -71,7 +71,7 @@
   .comp-plan-foot { display:flex; gap:.5rem; padding:.75rem 1rem; border-top:1px solid #e9ecef; }
   .comp-plan-foot .btn-primary, .comp-plan-foot .btn-success { flex:1 1 0; font-weight:600; }
 
-  /* 往期列表：固定列宽不换行，标题弹性，状态徽标，封面缩略图，操作收纳一行 */
+  /* 往集列表：固定列宽不换行，标题弹性，状态徽标，封面缩略图，操作收纳一行 */
   .comp-episodes { table-layout:fixed; min-width:1000px; margin-bottom:0; }
   .comp-episodes th, .comp-episodes td { vertical-align:middle; padding:.6rem .75rem; }
   .comp-episodes thead th { white-space:nowrap; color:#495057; font-size:.85rem;
@@ -150,7 +150,7 @@
         <button class="btn btn-sm btn-outline-secondary" id="syncPoolBtn">
             <i class="bi bi-arrow-repeat"></i> 同步监控作者</button>
         <button class="btn btn-sm btn-outline-primary" id="autoPlanBtn">
-            <i class="bi bi-magic"></i> 自动选一期</button>
+            <i class="bi bi-magic"></i> 自动选一集</button>
     </span>
 </div>
 
@@ -194,19 +194,19 @@
         </div>
     </div>
 
-    <!-- 右：本期编排（sticky） -->
+    <!-- 右：本集编排（sticky） -->
     <div class="col-lg-7 mb-4">
         <div class="card comp-plan-sticky">
             <div class="card-header d-flex justify-content-between align-items-center">
-                <span><i class="bi bi-list-ol"></i> 本期编排</span>
-                <span class="badge bg-secondary" id="planEpisodeBadge">第-期</span>
+                <span><i class="bi bi-list-ol"></i> 本集编排</span>
+                <span class="badge bg-secondary" id="planEpisodeBadge">第-集</span>
             </div>
             <div class="comp-plan-head d-flex justify-content-between align-items-baseline gap-2">
                 <span class="comp-plan-title" id="planTitle">尚未选歌</span>
                 <span class="comp-plan-meta" id="planSummary"></span>
             </div>
             <div id="subtitlePendingAlert" class="alert alert-warning m-3 mb-0 d-none">
-                英文期中文字幕未完成（pending）：可以合成，但禁止投稿，字幕链路接通前请勿发布。
+                英文集中文字幕未完成（pending）：可以合成，但禁止投稿，字幕链路接通前请勿发布。
             </div>
             <div id="planList" class="comp-plan-list"></div>
             <div class="comp-plan-foot">
@@ -218,9 +218,9 @@
     </div>
 </div>
 
-<!-- 往期列表：整宽 -->
+<!-- 往集列表：整宽 -->
 <div class="card mb-5">
-    <div class="card-header"><i class="bi bi-archive"></i> 往期列表与成品</div>
+    <div class="card-header"><i class="bi bi-archive"></i> 往集列表与成品</div>
     <div class="card-body">
         <div class="table-responsive">
             <table class="table align-middle comp-episodes">
@@ -229,22 +229,22 @@
                     <col style="width:7.5rem"><col style="width:7.5rem"><col style="width:20rem">
                 </colgroup>
                 <thead><tr>
-                    <th class="comp-ep-nowrap">期</th><th class="comp-ep-nowrap">语言</th><th>标题</th>
+                    <th class="comp-ep-nowrap">集</th><th class="comp-ep-nowrap">语言</th><th>标题</th>
                     <th class="comp-ep-nowrap">状态</th><th class="comp-ep-nowrap">封面</th>
                     <th class="comp-ep-nowrap">操作</th>
                 </tr></thead>
                 <tbody id="episodeRows"></tbody>
             </table>
         </div>
-        <!-- 往期详情/编辑 -->
+        <!-- 往集详情/编辑 -->
         <div id="episodeDetailBox" class="d-none border-top pt-3 mt-3">
             <div class="d-flex justify-content-between align-items-center mb-2">
-                <h5 id="detailTitle">往期详情</h5>
+                <h5 id="detailTitle">往集详情</h5>
                 <span class="badge bg-secondary" id="detailStatus"></span>
             </div>
             <div id="detailProgress" class="comp-detail-progress d-none"></div>
             <div id="detailReadonlyAlert" class="alert alert-info d-none">
-                本期已投稿：曲目只读（防状态错乱），元数据/封面/发布信息仍可编辑。
+                本集已投稿：曲目只读（防状态错乱），元数据/封面/发布信息仍可编辑。
             </div>
             <div class="row">
                 <div class="col-lg-6">

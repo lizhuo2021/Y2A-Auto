@@ -20,7 +20,7 @@ from modules.time_display import format_utc_as_shanghai
 
 ALLOWED_CATEGORIES = {"Chinese single", "English single", "EN+ZH bilingual single"}
 NEEDS_SUBS_CATEGORIES = {"English single", "EN+ZH bilingual single"}
-# 期语言：中文单曲=中文期；英文单曲/英中双语=英文期（规范第3节）
+# 集语言：中文单曲=中文集；英文单曲/英中双语=英文集（规范第3节）
 LANG_OF_CATEGORY = {
     "Chinese single": "中文",
     "English single": "英文",

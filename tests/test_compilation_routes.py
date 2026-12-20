@@ -86,10 +86,10 @@ class CompilationRoutesTest(unittest.TestCase):
         self.assertIn("视频合成", html)
         self.assertIn("候选池", html)
         self.assertIn("compilation.js", html)
-        # 布局重做：工具栏 + 折叠同步详情 + sticky 编排区；不展示每期时长目标字眼
+        # 布局重做：工具栏 + 折叠同步详情 + sticky 编排区；不展示每集时长目标字眼
         self.assertIn("monitorDetails", html)
         self.assertIn("comp-plan-sticky", html)
-        self.assertNotIn("每期约30分钟", html)
+        self.assertNotIn("每集约30分钟", html)
         self.assertNotIn("目标约30分钟", html)
         js = pathlib.Path("static/compilation.js").read_text(encoding="utf-8")
         self.assertIn("youtube.com/watch?v=", js)  # 候选池/编排区 YouTube 直达
@@ -185,12 +185,12 @@ class CompilationRoutesTest(unittest.TestCase):
         self.assertEqual(preview.status_code, 200)
 
     def test_rebuild_button_and_statuses(self):
-        # 往期行「重新合成」直达按钮：failed/planned/built 显示，
+        # 往集行「重新合成」直达按钮：failed/planned/built 显示，
         # building/published 不显示；确认弹窗后直调 build 接口
         js = pathlib.Path("static/compilation.js").read_text(encoding="utf-8")
         self.assertIn("['failed', 'planned', 'built'].includes(ep.status)", js)
         self.assertIn("mkBtn('重新合成'", js)
-        self.assertIn("确认按原曲目重新合成第${ep.episode}期？", js)
+        self.assertIn("确认按原曲目重新合成第${ep.episode}集？", js)
         self.assertIn("`/compilation/api/episodes/${ep.episode}/build`", js)
         # 后端：planned/built/failed 可直接重跑（不用载入编排），曲目不变
         self.client.post("/compilation/api/plan", json={"video_ids": ["zh1", "zh2"]})

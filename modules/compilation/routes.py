@@ -7,7 +7,7 @@ login_required 装饰器（未传入时按相同规则自校验：启用密码�
 
 合成动作偏差说明：现有 task_manager 是单曲搬运管线（add_task 只收
 YouTube URL、状态机固定为下载/字幕/审核/上传），把合集塞进去要改
-10125 行大文件多处；本阶段用后台线程执行合成 + 页面轮询期状态，
+10125 行大文件多处；本阶段用后台线程执行合成 + 页面轮询集状态，
 built 后在本页确认投稿信息再投稿（承担 manual_review 的确认角色），
 不硬改 task_manager。
 """
@@ -44,7 +44,7 @@ from .task_sync import sync_episode_task
 
 _jobs: dict[int, dict] = {}
 _jobs_lock = threading.Lock()
-# 每期投稿并发锁：同一期同时只允许一个投稿请求进入校验/上传，
+# 每集投稿并发锁：同一集同时只允许一个投稿请求进入校验/上传，
 # 重复点击或并发请求直接 409，不会重复调上传器。
 _publish_locks: dict[int, threading.Lock] = {}
 _publish_locks_guard = threading.Lock()
@@ -215,7 +215,7 @@ def create_compilation_blueprint(
 
     def episode_view(ep: dict) -> dict:
         ep = dict(ep)
-        # 英文期字幕状态归一：开关关 pending/空->skipped 可投稿；开且空->pending
+        # 英文集字幕状态归一：开关关 pending/空->skipped 可投稿；开且空->pending
         ep["subtitle_status"] = normalize_subtitle_status(
             ep.get("language") or "", ep.get("subtitle_status") or "", zh_subs())
         ep["can_publish"] = (
@@ -231,7 +231,7 @@ def create_compilation_blueprint(
         return ep
 
     def sync_task(state, ep_no, metadata=None):
-        """合集期状态同步到任务列表（方案A，best-effort 不阻断主流程）。"""
+        """合集状态同步到任务列表（方案A，best-effort 不阻断主流程）。"""
         try:
             ep = state.get_episode(ep_no)
             if ep:
@@ -356,7 +356,7 @@ def create_compilation_blueprint(
             plan = plan_episode(pool, used_ids=state.used_video_ids(),
                                 skip_ids=state.permanent_skip_ids(), episode_no=ep_no)
             if not plan:
-                return err("候选池无可用歌曲，无法自动选期")
+                return err("候选池无可用歌曲，无法自动选集")
             return jsonify({
                 "success": True, "episode": ep_no, "language": plan["language"],
                 "total_duration": plan["total_duration"],
@@ -399,22 +399,22 @@ def create_compilation_blueprint(
                 return err(str(e))
             bad = [i["video_id"] for i in items if i.get("cc_by") is False]
             if bad:
-                return err(f"以下歌曲非 CC BY，不能入期: {bad}")
+                return err(f"以下歌曲非 CC BY，不能加入本集: {bad}")
             unclassified = [i["video_id"] for i in items
                             if i.get("category") not in ALLOWED_CATEGORIES]
             if unclassified:
                 reasons = {i["video_id"]: i.get("exclusion_reason") or "非单曲/待确认"
                            for i in items if i["video_id"] in unclassified}
-                return err(f"以下歌曲不能入期: {reasons}")
+                return err(f"以下歌曲不能加入本集: {reasons}")
             ep_no = int(data.get("episode") or next_episode_number(state.get_episodes()))
             existing = state.get_episode(ep_no)
             if existing and existing.get("status") in ("building", "uploading", "published"):
-                return err(f"第{ep_no}期状态为 {existing['status']}，不能改计划")
+                return err(f"第{ep_no}集状态为 {existing['status']}，不能改计划")
             used_elsewhere = state.used_video_ids() - set(
                 existing["video_ids"] if existing else [])
             conflict = [v for v in video_ids if v in used_elsewhere]
             if conflict:
-                return err(f"以下歌曲已被其他期占用: {conflict}")
+                return err(f"以下歌曲已被其他集占用: {conflict}")
             total = sum(float(i.get("duration") or 0) for i in items)
             title = build_title(language, total, ep_no, zh_subtitles=zh_subs())
             state.upsert_episode({
@@ -431,14 +431,14 @@ def create_compilation_blueprint(
         finally:
             state.close()
 
-    # ---------------- API：期列表 / 投稿信息 ----------------
+    # ---------------- API：集列表 / 投稿信息 ----------------
     @bp.route("/api/episodes")
     @guard
     def api_episodes():
         state = make_state()
         try:
             episodes = state.get_episodes()
-            for e in episodes:  # 往期回填任务列表，upsert 同一条不刷屏
+            for e in episodes:  # 往集回填任务列表，upsert 同一条不刷屏
                 sync_episode_task(e, tasks_db_path)
             return jsonify({"success": True,
                             "episodes": [episode_view(e) for e in episodes]})
@@ -529,7 +529,7 @@ def create_compilation_blueprint(
         try:
             ep, meta = _metadata_for(state, ep_no)
             if ep is None:
-                return err(f"第{ep_no}期不存在", 404)
+                return err(f"第{ep_no}集不存在", 404)
             return jsonify({"success": True, "metadata": meta,
                             "posting_info": posting_info_text(meta),
                             "episode": episode_view(ep)})
@@ -544,9 +544,9 @@ def create_compilation_blueprint(
         try:
             ep = state.get_episode(ep_no)
             if ep is None:
-                return err(f"第{ep_no}期不存在", 404)
+                return err(f"第{ep_no}集不存在", 404)
             if ep.get("status") == "uploading":
-                return err(f"第{ep_no}期正在投稿，不能手动标记", 409)
+                return err(f"第{ep_no}集正在投稿，不能手动标记", 409)
             state.mark_published(ep_no, data.get("bvid", ""))
             sync_task(state, ep_no)
             return jsonify({"success": True})
@@ -586,7 +586,7 @@ def create_compilation_blueprint(
         try:
             ep = state.get_episode(ep_no)
             if ep is None:
-                raise RuntimeError(f"第{ep_no}期不存在")
+                raise RuntimeError(f"第{ep_no}集不存在")
             report = _progress_reporter(state, ep_no)
             items = [{"video_id": t["video_id"], "name": t["title"], "title": t["title"],
                       "duration": t["duration"], "category": t["category"]}
@@ -666,13 +666,13 @@ def create_compilation_blueprint(
         try:
             ep = state.get_episode(ep_no)
             if ep is None:
-                return err(f"第{ep_no}期不存在，先保存计划", 404)
+                return err(f"第{ep_no}集不存在，先保存计划", 404)
             if ep.get("status") == "building":
-                return err(f"第{ep_no}期正在合成")
+                return err(f"第{ep_no}集正在合成")
             if ep.get("status") == "uploading":
-                return err(f"第{ep_no}期正在投稿，不能重新合成")
+                return err(f"第{ep_no}集正在投稿，不能重新合成")
             if ep.get("status") == "published":
-                return err(f"第{ep_no}期已投稿，不能重新合成")
+                return err(f"第{ep_no}集已投稿，不能重新合成")
             state.upsert_episode({**ep, "status": "building", "error_message": "",
                                   "items": ep["items"]})
             state.set_progress(ep_no, "queued", 0, "排队等待合成")
@@ -781,7 +781,7 @@ def create_compilation_blueprint(
     @bp.route("/api/episodes/<int:ep_no>/publish", methods=["POST"])
     @guard
     def api_publish(ep_no):
-        """投稿（幂等）：每期并发锁 + built->uploading 原子抢占。
+        """投稿（幂等）：每集并发锁 + built->uploading 原子抢占。
 
         重复点击/并发请求：锁被占或状态 uploading/published 一律 409，
         上传器只会被调用一次。run_async 时立即返回 uploading，
@@ -789,25 +789,25 @@ def create_compilation_blueprint(
         """
         lock = _publish_lock(ep_no)
         if not lock.acquire(blocking=False):
-            return err(f"第{ep_no}期正在投稿，请勿重复点击", 409)
+            return err(f"第{ep_no}集正在投稿，请勿重复点击", 409)
         proceed = False  # 校验+抢占成功后 lock 交给 _run_publish 释放
         claimed = False
         state = make_state()
         try:
             ep, meta = _metadata_for(state, ep_no)
             if ep is None:
-                return err(f"第{ep_no}期不存在", 404)
+                return err(f"第{ep_no}集不存在", 404)
             status = ep.get("status")
             if status == "uploading":
-                return err(f"第{ep_no}期正在投稿，请勿重复点击", 409)
+                return err(f"第{ep_no}集正在投稿，请勿重复点击", 409)
             if status == "published":
-                return err(f"第{ep_no}期已投稿，不能重复投稿", 409)
+                return err(f"第{ep_no}集已投稿，不能重复投稿", 409)
             if status != "built":
-                return err(f"第{ep_no}期状态为 {status}，须 built 后确认投稿信息再投稿")
+                return err(f"第{ep_no}集状态为 {status}，须 built 后确认投稿信息再投稿")
             if zh_subs() and ep["language"] == "英文" and (
                     ep.get("subtitle_status") == "pending"
                     or meta.get("subtitle_status") == "pending"):
-                return err("英文期中文字幕未完成（pending），禁止投稿")
+                return err("英文集中文字幕未完成（pending），禁止投稿")
             output_dir = ep.get("output_dir") or ""
             metadata_path = ""
             if output_dir and os.path.isdir(output_dir):
@@ -821,8 +821,8 @@ def create_compilation_blueprint(
                 # 并发下另一请求已抢占（或状态刚变化）：幂等拒绝
                 current = (state.get_episode(ep_no) or {}).get("status")
                 if current == "published":
-                    return err(f"第{ep_no}期已投稿，不能重复投稿", 409)
-                return err(f"第{ep_no}期正在投稿，请勿重复点击", 409)
+                    return err(f"第{ep_no}集已投稿，不能重复投稿", 409)
+                return err(f"第{ep_no}集正在投稿，请勿重复点击", 409)
             claimed = True
             state.set_progress(ep_no, "uploading", 0, "投稿上传中 0.0%")
             with _jobs_lock:
@@ -869,7 +869,7 @@ def create_compilation_blueprint(
                             "bvid": job.get("bvid", "")})
         return err(job.get("error") or "投稿失败")
 
-    # ---------------- API：往期详情 / 全可编辑 ----------------
+    # ---------------- API：往集详情 / 全可编辑 ----------------
     @bp.route("/api/episodes/<int:ep_no>")
     @guard
     def api_episode_detail(ep_no):
@@ -877,7 +877,7 @@ def create_compilation_blueprint(
         try:
             ep, meta = _metadata_for(state, ep_no)
             if ep is None:
-                return err(f"第{ep_no}期不存在", 404)
+                return err(f"第{ep_no}集不存在", 404)
             view = episode_view(ep)
             view.pop("metadata_json", None)
             return jsonify({
@@ -901,7 +901,7 @@ def create_compilation_blueprint(
         try:
             ep, meta = _metadata_for(state, ep_no)
             if ep is None:
-                return err(f"第{ep_no}期不存在", 404)
+                return err(f"第{ep_no}集不存在", 404)
             for k in EDITABLE_META:
                 if k in data:
                     meta[k] = data[k]
@@ -934,9 +934,9 @@ def create_compilation_blueprint(
         try:
             ep = state.get_episode(ep_no)
             if ep is None:
-                return err(f"第{ep_no}期不存在", 404)
+                return err(f"第{ep_no}集不存在", 404)
             if ep.get("status") in ("published", "building", "uploading"):
-                return err(f"第{ep_no}期已{ep['status']}，曲目只读，不能载入编排")
+                return err(f"第{ep_no}集已{ep['status']}，曲目只读，不能载入编排")
             pool = {i["video_id"]: i for i in load_pool(state)}
             items = []
             for t in ep["items"]:
@@ -945,7 +945,7 @@ def create_compilation_blueprint(
                     "category": t["category"], "duration": t["duration"],
                     "language": t["language"] or ep["language"], "channel": "",
                     "cc_by": None})
-                item["used"] = False  # 本期自己的歌，编排区可增删
+                item["used"] = False  # 本集自己的歌，编排区可增删
                 items.append(item)
             return jsonify({"success": True, "episode": ep_no,
                             "language": ep["language"], "items": items})
@@ -961,9 +961,9 @@ def create_compilation_blueprint(
         try:
             ep = state.get_episode(ep_no)
             if ep is None:
-                return err(f"第{ep_no}期不存在", 404)
+                return err(f"第{ep_no}集不存在", 404)
             if ep.get("status") == "uploading":
-                return err(f"第{ep_no}期正在投稿，不能改发布状态", 409)
+                return err(f"第{ep_no}集正在投稿，不能改发布状态", 409)
             if data.get("unmark"):
                 status = state.unmark_published(ep_no)
                 if "bvid" in data:
@@ -984,18 +984,18 @@ def create_compilation_blueprint(
     @bp.route("/api/episodes/<int:ep_no>/retranslate", methods=["POST"])
     @guard
     def api_retranslate(ep_no):
-        """重新翻译/烧录：重跑合成管线（下载字幕->翻译->烧录），未投稿英文期可用。"""
+        """重新翻译/烧录：重跑合成管线（下载字幕->翻译->烧录），未投稿英文集可用。"""
         state = make_state()
         try:
             ep = state.get_episode(ep_no)
             if ep is None:
-                return err(f"第{ep_no}期不存在", 404)
+                return err(f"第{ep_no}集不存在", 404)
             if not zh_subs():
                 return err("中文字幕不处理（B站AI字幕），无需重新翻译")
             if ep.get("language") != "英文":
-                return err("中文期不需要翻译字幕")
+                return err("中文集不需要翻译字幕")
             if ep.get("status") in ("published", "building", "uploading"):
-                return err(f"第{ep_no}期状态 {ep['status']}，不能重新翻译")
+                return err(f"第{ep_no}集状态 {ep['status']}，不能重新翻译")
             state.upsert_episode({**ep, "status": "building", "error_message": "",
                                   "items": ep["items"]})
             state.set_progress(ep_no, "queued", 0, "排队等待合成")
@@ -1041,7 +1041,7 @@ def create_compilation_blueprint(
         try:
             ep = state.get_episode(ep_no)
             if ep is None:
-                return err(f"第{ep_no}期不存在", 404)
+                return err(f"第{ep_no}集不存在", 404)
             path = _cover_path(ep, orientation)
             if not path or not os.path.exists(path):
                 return err("封面不存在（合成后才有）", 404)
@@ -1073,7 +1073,7 @@ def create_compilation_blueprint(
         try:
             ep = state.get_episode(ep_no)
             if ep is None:
-                return err(f"第{ep_no}期不存在", 404)
+                return err(f"第{ep_no}集不存在", 404)
             path = _cover_path(ep, orientation)
             if not path:
                 return err("成品目录不存在，先合成再换封面")
@@ -1094,7 +1094,7 @@ def create_compilation_blueprint(
         try:
             ep = state.get_episode(ep_no)
             if ep is None:
-                return err(f"第{ep_no}期不存在", 404)
+                return err(f"第{ep_no}集不存在", 404)
             video = ep.get("video_path") or _output_file(
                 ep.get("output_dir") or "", ".mp4")
             h_path = _cover_path(ep, "horizontal")

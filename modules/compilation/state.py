@@ -129,7 +129,7 @@ class CompilationState:
         for col in ("description", "exclusion_reason"):
             if col not in pool_cols:
                 c.execute(f"ALTER TABLE compilation_pool ADD COLUMN {col} TEXT DEFAULT ''")
-        # 中文字幕开关关：存量英文期 pending 迁移为 skipped，可直接投稿
+        # 中文字幕开关关：存量英文集 pending 迁移为 skipped，可直接投稿
         if not zh_subtitles_enabled():
             c.execute(
                 "UPDATE compilation_episodes SET subtitle_status='skipped' "
@@ -141,7 +141,7 @@ class CompilationState:
         ep_no = int(episode["episode"])
         status = episode.get("status", "planned")
         if status not in EPISODE_STATUSES:
-            raise ValueError(f"未知期状态: {status}")
+            raise ValueError(f"未知集状态: {status}")
         now = _now_iso()
         self._conn.execute(
             """
@@ -296,7 +296,7 @@ class CompilationState:
         """容器重启后 building 残留恢复：无活跃构建线程的 building 标 failed。
 
         启动时调用（新进程 _jobs 为空）；active_episodes 内的不碰，
-        避免同进程重复注册 Blueprint 时误杀正在合成的期。
+        避免同进程重复注册 Blueprint 时误杀正在合成的集。
         标 failed 后可载入编排/重新合成（曲目仍占用，不会重复选歌）。
         """
         active = {int(e) for e in (active_episodes or ())}
@@ -382,7 +382,7 @@ class CompilationState:
             return set()
         return {r["video_id"] for r in rows}
 
-    # ---- 往期编辑 ----
+    # ---- 往集编辑 ----
     def update_episode_fields(self, episode_no: int, **fields) -> None:
         allowed = {"title", "bvid", "status", "subtitle_status", "error_message",
                    "output_dir", "video_path", "metadata_json", "published_at",
@@ -391,7 +391,7 @@ class CompilationState:
         if not sets:
             return
         if "status" in sets and sets["status"] not in EPISODE_STATUSES:
-            raise ValueError(f"未知期状态: {sets['status']}")
+            raise ValueError(f"未知集状态: {sets['status']}")
         sql = ", ".join(f"{k}=?" for k in sets)
         self._conn.execute(
             f"UPDATE compilation_episodes SET {sql}, updated_at=? WHERE episode=?",
@@ -401,7 +401,7 @@ class CompilationState:
     def unmark_published(self, episode_no: int) -> str:
         ep = self.get_episode(episode_no)
         if ep is None:
-            raise ValueError(f"第{episode_no}期不存在")
+            raise ValueError(f"第{episode_no}集不存在")
         status = "built" if ep.get("output_dir") else "planned"
         self.update_episode_fields(episode_no, status=status, published_at="")
         return status
@@ -544,7 +544,7 @@ class CompilationState:
         self._conn.commit()
 
     def refresh_used_markers(self) -> None:
-        """按占用期曲目回填 pool.used_by_episode（同步新入池的已用歌也标上）。"""
+        """按已占用集的曲目回填 pool.used_by_episode（同步新入池的已用歌也标上）。"""
         placeholders = ",".join("?" * len(OCCUPYING_STATUSES))
         self._conn.execute(
             f"UPDATE compilation_pool SET used_by_episode = ("

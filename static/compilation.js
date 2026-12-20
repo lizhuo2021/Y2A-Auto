@@ -1,4 +1,4 @@
-// 视频合成页面：候选池勾选、本期编排拖放排序、期列表操作。原生 HTML5 drag，无新依赖。
+// 视频合成页面：候选池勾选、本集编排拖放排序、集列表操作。原生 HTML5 drag，无新依赖。
 (function () {
   'use strict';
   const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
@@ -74,10 +74,10 @@
   function renderPlan() {
     const total = plan.reduce((sum, i) => sum + Number(i.duration || 0), 0);
     const lang = planLanguage();
-    $('planEpisodeBadge').textContent = episodeNo ? `第${episodeNo}期` : '第-期';
+    $('planEpisodeBadge').textContent = episodeNo ? `第${episodeNo}集` : '第-集';
     if (plan.length) {
       const minutes = Math.round(total / 60);
-      let title = `${lang}儿歌合集｜wekiz 经典启蒙儿歌${minutes}分钟超长版 第${episodeNo || '-'}期`;
+      let title = `${lang}儿歌合集｜wekiz 经典启蒙儿歌${minutes}分钟超长版 第${episodeNo || '-'}集`;
       if (lang === '英文' && window.COMPILATION_ZH_SUBTITLES) title += ' 中文字幕';
       $('planTitle').textContent = title;
       $('planSummary').textContent = `${plan.length}首 · 总时长 ${fmtDur(total)}`;
@@ -148,11 +148,11 @@
     const lang = planLanguage();
     if (lang && item.language !== lang) {
       // 语言不混排：编排时即时拦截
-      showToast(`语言混排拦截：本期是${lang}期，不能加入${item.language}歌曲《${item.title}》`);
+      showToast(`语言混排拦截：本集语言是${lang}，不能加入${item.language}歌曲《${item.title}》`);
       return;
     }
     if (item.cc_by === false) {
-      showToast(`《${item.title}》非 CC BY，不能入期`);
+      showToast(`《${item.title}》非 CC BY，不能加入本集`);
       return;
     }
     if (insertAt == null || insertAt >= plan.length) plan.push(item);
@@ -193,7 +193,7 @@
         : !item.category ? ' · 非单曲/待确认，不可选' : '';
       // 固定栅格：勾选/内容/徽标/核验/YouTube 各占固定列，无核验按钮时留空槽位防跳动
       row.innerHTML = `<span class="comp-check"><input type="checkbox" class="form-check-input" ${checked ? 'checked' : ''}
-          ${!selectable && !checked ? 'disabled' : ''} aria-label="加入本期"></span>
+          ${!selectable && !checked ? 'disabled' : ''} aria-label="加入本集"></span>
         <span class="comp-main-text">
           <span class="comp-title" title="${esc(item.title)}">${esc(item.title)}</span>
           <span class="comp-meta">${esc(item.channel || '')} · ${esc(item.language || '未分类')} · ${fmtDur(item.duration || 0)}${note}</span>
@@ -294,7 +294,7 @@
     renderPlan();
   }
 
-  // 往期状态：中文徽标（颜色区分），未知状态原样显示
+  // 往集状态：中文徽标（颜色区分），未知状态原样显示
   const EP_STATUS = {
     planned: { label: '已计划', cls: 'bg-secondary bg-opacity-10 text-secondary border border-secondary-subtle' },
     building: { label: '合成中', cls: 'bg-primary bg-opacity-10 text-primary border border-primary-subtle', spin: true },
@@ -347,7 +347,7 @@
   async function publishEpisode(epNo, btn) {
     if (publishing.has(epNo)) return;  // 已在确认/投稿中，忽略重复点击
     publishing.set(epNo, { phase: 'confirming' });
-    if (!confirm(`确认投稿第${epNo}期？请先核对投稿信息。`)) {
+    if (!confirm(`确认投稿第${epNo}集？请先核对投稿信息。`)) {
       publishing.delete(epNo);
       return;
     }
@@ -357,7 +357,7 @@
     if (detailEpisode === epNo && detailBtn) {
       detailBtn.disabled = true; detailBtn.textContent = '投稿中…';
     }
-    showToast(`第${epNo}期投稿中，请勿重复点击`, 'info');
+    showToast(`第${epNo}集投稿中，请勿重复点击`, 'info');
     try {
       const r = await api(`/compilation/api/episodes/${epNo}/publish`,
         { method: 'POST', body: '{}' });
@@ -395,7 +395,7 @@
           if (detailEpisode === ep.episode) openDetail(ep.episode);
         } else if (ep.status === 'built' || ep.status === 'failed') {
           publishing.delete(ep.episode);
-          showToast(ep.error_message || `第${ep.episode}期投稿失败，可重试`);
+          showToast(ep.error_message || `第${ep.episode}集投稿失败，可重试`);
           if (detailEpisode === ep.episode) openDetail(ep.episode);
         }
       }
@@ -416,14 +416,14 @@
       }
       const tr = document.createElement('tr');
       const pending = ep.language === '英文' && ep.subtitle_status === 'pending';
-      tr.innerHTML = `<td class="comp-ep-no">第${ep.episode}期</td>
+      tr.innerHTML = `<td class="comp-ep-no">第${ep.episode}集</td>
         <td class="comp-ep-nowrap"><span class="comp-ep-lang">${esc(ep.language || '-')}</span></td>
         <td><span class="comp-ep-title">${esc(ep.title || '')}</span>
         ${pending ? '<span class="comp-ep-sub"><span class="badge bg-warning text-dark">中文字幕未完成，禁止投稿</span></span>' : ''}
         ${ep.error_message ? `<span class="comp-ep-sub text-danger">${esc(ep.error_message)}</span>` : ''}
         ${progressHtml(ep)}</td>
         <td class="comp-ep-nowrap">${epStatusBadge(ep.status)}${ep.bvid ? `<span class="comp-ep-bvid">${esc(ep.bvid)}</span>` : ''}</td>
-        <td>${ep.output_dir ? `<img class="comp-cover-thumb" src="/compilation/api/episodes/${ep.episode}/cover/horizontal" alt="第${ep.episode}期横版封面" loading="lazy">` : coverPlaceholder}</td>`;
+        <td>${ep.output_dir ? `<img class="comp-cover-thumb" src="/compilation/api/episodes/${ep.episode}/cover/horizontal" alt="第${ep.episode}集横版封面" loading="lazy">` : coverPlaceholder}</td>`;
       const coverImg = tr.querySelector('.comp-cover-thumb');
       if (coverImg) coverImg.onerror = () => { coverImg.outerHTML = coverPlaceholder; };
       // 操作收纳：主按钮 详情/编辑 + 投稿，其余进「更多」下拉，一行整齐
@@ -447,12 +447,12 @@
         const rebuildBtn = mkBtn('重新合成',
           ep.status === 'failed' ? 'btn-warning' : 'btn-outline-warning', async () => {
             const overwrite = ep.status === 'built' ? '现有成品会被覆盖。' : '';
-            if (!confirm(`确认按原曲目重新合成第${ep.episode}期？${overwrite}`)) return;
+            if (!confirm(`确认按原曲目重新合成第${ep.episode}集？${overwrite}`)) return;
             rebuildBtn.disabled = true;
             try {
               await api(`/compilation/api/episodes/${ep.episode}/build`,
                 { method: 'POST', body: '{}' });
-              showToast(`第${ep.episode}期开始重新合成，状态自动刷新`, 'success');
+              showToast(`第${ep.episode}集开始重新合成，状态自动刷新`, 'success');
               loadEpisodes();
             } catch (e) { showToast(e.message); rebuildBtn.disabled = false; }
           });
@@ -539,7 +539,7 @@
       plan = data.items;
       episodeNo = data.episode;
       renderPlan(); renderPool();
-      showToast(`第${epNo}期已载入编排区，可拖放改顺序后保存/重新合成`, 'success');
+      showToast(`第${epNo}集已载入编排区，可拖放改顺序后保存/重新合成`, 'success');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (e) { showToast(e.message); }
   }
@@ -550,7 +550,7 @@
       detailEpisode = epNo;
       const ep = d.episode; const meta = d.metadata;
       $('episodeDetailBox').classList.remove('d-none');
-      $('detailTitle').textContent = `第${epNo}期详情/编辑（${ep.language}）`;
+      $('detailTitle').textContent = `第${epNo}集详情/编辑（${ep.language}）`;
       $('detailStatus').textContent = epStatusMeta(ep.status).label + (ep.bvid ? ` · ${ep.bvid}` : '');
       renderDetailProgress(ep);
       $('detailReadonlyAlert').classList.toggle('d-none', ep.status !== 'published');
@@ -684,7 +684,7 @@
       plan = data.items;
       episodeNo = data.episode;
       renderPlan(); renderPool();
-      showToast(`已自动选第${data.episode}期（${data.language}），可拖放调整后保存`, 'success');
+      showToast(`已自动选第${data.episode}集（${data.language}），可拖放调整后保存`, 'success');
     } catch (e) { showToast(e.message); }
   };
   $('savePlanBtn').onclick = async () => {
@@ -694,7 +694,7 @@
         body: JSON.stringify({ episode: episodeNo, video_ids: plan.map((i) => i.video_id) }),
       });
       episodeNo = data.episode;
-      showToast(`第${data.episode}期计划已保存：${data.title}`, 'success');
+      showToast(`第${data.episode}集计划已保存：${data.title}`, 'success');
       loadEpisodes();
     } catch (e) { showToast(e.message); }
   };
@@ -702,7 +702,7 @@
     try {
       await $('savePlanBtn').onclick();
       await api(`/compilation/api/episodes/${episodeNo}/build`, { method: 'POST', body: '{}' });
-      showToast(`第${episodeNo}期开始合成，状态自动刷新`, 'success');
+      showToast(`第${episodeNo}集开始合成，状态自动刷新`, 'success');
       loadEpisodes();
     } catch (e) { showToast(e.message); }
   };
@@ -738,7 +738,7 @@
 
   loadPool().catch((e) => showToast(e.message));
   loadEpisodes().then(() => {
-    // 任务列表跳转：/compilation/#episode-N 直接打开该期详情
+    // 任务列表跳转：/compilation/#episode-N 直接打开该集详情
     const m = location.hash.match(/^#episode-(\d+)$/);
     if (m) openDetail(Number(m[1]));
   }).catch((e) => showToast(e.message));

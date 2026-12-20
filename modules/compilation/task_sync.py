@@ -2,13 +2,13 @@
 """合集合成任务同步到 Y2A 任务列表（方案 A）。
 
 在现有任务库 db/tasks.db 建一条确定性 ID 的任务记录
-（compilation-ep<期号>），状态随合成进度同步，任务列表自然展示。
+（compilation-ep<集号>），状态随合成进度同步，任务列表自然展示。
 
 安全边界（不污染单曲管线）：
 - 状态用 compilation_* 自定义值，不用 pending/failed 等管线状态，
   任务调度器只拾取 pending、卡住重置只认 PROCESSING_STATES，
   合集任务不会被单曲管线误启动/重置/重试；
-- youtube_url 存 compilation://episode/<期号> 占位（NOT NULL 约束），
+- youtube_url 存 compilation://episode/<集号> 占位（NOT NULL 约束），
   单条投稿同步按 YouTube ID 正则提取，不会误标；
 - 重复合成 upsert 同一条，不刷屏。
 """
@@ -21,7 +21,7 @@ import sqlite3
 from datetime import datetime
 from typing import Optional
 
-# 合集期状态 -> 任务状态（自定义，不进单曲管线状态机）
+# 合集状态 -> 任务状态（自定义，不进单曲管线状态机）
 STATUS_MAP = {
     "planned": "compilation_planned",
     "building": "compilation_building",
@@ -74,14 +74,14 @@ def resolve_tasks_db_path(tasks_db_path: Optional[str] = None) -> str:
 
 def sync_episode_task(ep: dict, tasks_db_path: Optional[str] = None,
                       title: str = "", metadata: Optional[dict] = None) -> Optional[str]:
-    """把一期合集 upsert 进任务库。失败返回 None，不阻断合成主流程。"""
+    """把一集 upsert 进任务库。失败返回 None，不阻断合成主流程。"""
     if not ep:
         return None
     ep_no = int(ep["episode"])
     status = STATUS_MAP.get(ep.get("status") or "planned", "compilation_planned")
     meta = metadata or {}
     display_title = (title or meta.get("title") or ep.get("title")
-                     or f"儿歌合集 第{ep_no}期")
+                     or f"儿歌合集 第{ep_no}集")
     bvid = ep.get("bvid") or ""
     bili_resp = json.dumps({"bvid": bvid}, ensure_ascii=False) if bvid else None
     tags = meta.get("tags")

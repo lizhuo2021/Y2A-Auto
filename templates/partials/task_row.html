@@ -56,7 +56,9 @@
     {% set qc_tooltip = '原因: ' ~ qc_reason ~ ' | 阈值: ' ~ ('%.3f'|format(qc_threshold)) %}
 {% endif %}
 {% set display_title = task.video_title_translated or task.video_title_original or '未获取标题' %}
-{% set show_progress = (task.status in ['uploading', 'downloading', 'translating_subtitle', 'encoding_video', 'asr_transcribing']) and task.upload_progress %}
+{% set is_compilation = task.id.startswith('compilation-ep') %}
+{% set compilation_ep = task.id[14:] if is_compilation else '' %}
+{% set show_progress = (task.status in ['uploading', 'downloading', 'translating_subtitle', 'encoding_video', 'asr_transcribing', 'compilation_building', 'compilation_built', 'compilation_planned']) and task.upload_progress %}
 {% set target = (task.upload_target or 'acfun')|lower %}
 {% set icon = 'circle' %}
 {% if task.status == 'downloading' %}{% set icon = 'download' %}
@@ -68,6 +70,7 @@
 {% elif task.status == 'completed' %}{% set icon = 'check-circle' %}
 {% elif task.status == 'failed' %}{% set icon = 'x-circle' %}
 {% elif task.status == 'ready_for_upload' %}{% set icon = 'cloud-arrow-up' %}
+{% elif task.status.startswith('compilation_') %}{% set icon = 'collection-play' %}
 {% elif task.status == 'pending' %}{% set icon = 'pause-circle' %}
 {% endif %}
 <tr data-task-id="{{ task.id }}" data-task-status="{{ task.status }}" class="status-{{ task.status }}">
@@ -80,7 +83,7 @@
         </div>
     </td>
     <td>
-        <div class="title-clamp title-clamp-3" title="{{ display_title }}">{{ display_title }}</div>
+        <div class="title-clamp title-clamp-3" title="{{ display_title }}">{{ display_title }}{% if is_compilation %} <span class="badge bg-primary">视频合成 · 第{{ compilation_ep }}集</span>{% endif %}</div>
         {% if task.video_title_translated and task.video_title_original %}
             <div class="small text-muted text-truncate" title="原标题: {{ task.video_title_original }}">原标题: {{ task.video_title_original }}</div>
         {% endif %}
@@ -314,6 +317,12 @@
                     {{ error_msg }}
                 </button>
             {% endif %}
+        {% elif task.status == 'compilation_failed' %}
+            <button type="button" class="badge bg-danger error-message-badge error-message-trigger border-0"
+                  title="点击查看合集合成失败详情"
+                  data-error-message="{{ task.error_message or '未知错误' }}"
+                  data-task-title="{{ display_title }}"
+                  data-task-id="{{ task.id }}">合集合成失败</button>
         {% else %}
             <span class="badge bg-secondary">未上传</span>
         {% endif %}
@@ -338,15 +347,22 @@
                     </button>
                 </form>
             {% endif %}
-            <a href="{{ url_for('edit_task', task_id=task.id) }}" class="btn btn-sm btn-outline-primary d-flex align-items-center justify-content-center task-action-btn">
-                <i class="bi bi-pencil me-1"></i> 编辑
-            </a>
-            <button type="button" class="btn btn-sm btn-outline-danger d-flex align-items-center justify-content-center task-action-btn"
-                    data-task-id="{{ task.id }}"
-                    data-task-title="{{ display_title }}"
-                    onclick="confirmDelete(this.dataset.taskId, this.dataset.taskTitle)">
+            {% if is_compilation %}
+
+            <a href="/compilation/#episode-{{ compilation_ep }}" class="btn btn-sm btn-primary"><i class="bi bi-collection-play me-1"></i> 合成页详情</a>
+
+            {% else %}
+
+            <a href="{{ url_for('edit_task', task_id=task.id) }}" class="btn btn-sm btn-outline-primary"><i class="bi bi-pencil me-1"></i> 编辑</a>
+
+            <button type="button" class="btn btn-sm btn-outline-danger"
+                data-task-id="{{ task.id }}"
+                data-task-title="{{ display_title }}"
+                onclick="confirmDelete(this.dataset.taskId, this.dataset.taskTitle)">
                 <i class="bi bi-trash me-1"></i> 删除
             </button>
+
+            {% endif %}
         </div>
     </td>
 </tr>

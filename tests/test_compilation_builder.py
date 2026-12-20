@@ -69,7 +69,7 @@ class TestBuildEpisode(unittest.TestCase):
                 deps=fake.deps(),
             )
             self.assertEqual(os.path.basename(result.output_dir),
-                             "中文儿歌合集｜wekiz 经典启蒙儿歌30分钟超长版 第2期")
+                             "中文儿歌合集｜wekiz 经典启蒙儿歌30分钟超长版 第2集")
             for p in (result.video_path, result.cover_path, result.cover_vertical_path,
                       result.metadata_path, result.posting_info_path):
                 self.assertTrue(os.path.exists(p), p)

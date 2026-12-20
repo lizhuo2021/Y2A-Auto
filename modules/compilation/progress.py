@@ -4,7 +4,7 @@
 进度结构（存 compilation_episodes.progress_json）：
     {"stage": "download", "percent": 23.5, "detail": "下载第3/12首 …",
      "updated_at": "2026-12-20T14:20:00+08:00"}
-percent 为整期总进度 0-100（各阶段按权重映射，见 builder）。
+percent 为整集总进度 0-100（各阶段按权重映射，见 builder）。
 """
 
 from __future__ import annotations
@@ -60,7 +60,7 @@ class MonotonicProgress:
     """同一次构建的进度钳制：percent 只增不减。
 
     yt-dlp 分别下载视频流/音频流（及重试），每条流百分比都从 0 重来，
-    直接映射到整期进度就会 5%→8%→5% 反复倒退。钳制范围是一次构建
+    直接映射到整集进度就会 5%→8%→5% 反复倒退。钳制范围是一次构建
     （新一轮构建新建实例，从 0 重新开始，不被上一轮高水位卡住）。
     """
 

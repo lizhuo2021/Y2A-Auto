@@ -7,7 +7,7 @@
 - 投稿：modules.bilibili_uploader.BilibiliUploader（转载、source 非空）
 - CC BY 核验 fetcher：容器内直接调 yt-dlp（旧脚本是 docker exec 自调用，这里去掉那层）
 
-英文期中文字幕：开关 COMPILATION_ZH_SUBTITLES 默认关——不翻译/不烧录，
+英文集中文字幕：开关 COMPILATION_ZH_SUBTITLES 默认关——不翻译/不烧录，
 subtitle_status='skipped'，标题/标签不带「中文字幕」，靠 B站 AI 字幕；
 开关开时走 subtitles.EnglishSubtitleProcessor（合并->翻译->烧录），
 未注入处理器标 'pending' 并拦截投稿。字幕代码保留，可恢复。
@@ -83,7 +83,7 @@ class BuildResult:
 
 
 class SubtitleProcessor(Protocol):
-    """英文期中文字幕处理器：输入编排与各单曲下载结果，返回合并后中文字幕 srt 路径或 None。"""
+    """英文集中文字幕处理器：输入编排与各单曲下载结果，返回合并后中文字幕 srt 路径或 None。"""
 
     def __call__(self, items: list[dict], downloads: list[dict], work_dir: str) -> Optional[str]:
         ...
@@ -104,8 +104,8 @@ class BuildDeps:
 
 # ---------------------------------------------------------------- 进度上报
 
-# 整期进度权重：核验 0-5（routes 上报），其余阶段在此映射
-# 各阶段 (起, 止)；字幕关时英文期同中文期，翻译占比并入下载/合并
+# 整集进度权重：核验 0-5（routes 上报），其余阶段在此映射
+# 各阶段 (起, 止)；字幕关时英文集与中文集相同，翻译占比并入下载/合并
 _WEIGHTS_NO_SUBTITLE = {"download": (5, 45), "subtitle": (45, 45), "merge": (45, 95)}
 _WEIGHTS_ZH_SUBTITLES = {"download": (5, 35), "subtitle": (35, 50), "merge": (50, 95)}
 
@@ -539,7 +539,7 @@ def _output_root(request: BuildRequest) -> str:
 
 
 def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> BuildResult:
-    """合成一期，产出成品五件套。永不投稿。"""
+    """合成一集，产出成品五件套。永不投稿。"""
     deps = deps or BuildDeps()
     items = request.normalized_items()
     if not items:
@@ -559,7 +559,7 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
                 d.get("category"), request.language)
     language = validate_plan_language([_I(i) for i in items])
     if language != request.language:
-        raise BuildError(f"期语言不一致：编排为{language}，请求为{request.language}")
+        raise BuildError(f"集语言不一致：编排为{language}，请求为{request.language}")
 
     zh_subtitles = zh_subtitles_enabled(deps.zh_subtitles)
     downloader = deps.downloader or default_downloader
@@ -614,7 +614,7 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
     work_dir = request.work_dir or os.path.join(output_dir, ".work")
     os.makedirs(work_dir, exist_ok=True)
 
-    # 英文期中文字幕：开关关=跳过翻译/烧录（skipped）；开=可插拔处理器，未注入 pending
+    # 英文集中文字幕：开关关=跳过翻译/烧录（skipped）；开=可插拔处理器，未注入 pending
     subtitle_srt = None
     subtitle_status = initial_subtitle_status(language, zh_subtitles)
     subtitle_report: dict = {}
@@ -712,7 +712,7 @@ def publish_episode(metadata_path: str, *, uploader=None, cookie_file: str = "",
     # 开关关时 pending 是存量状态（已迁移 skipped），不拦截；开关开才拦
     if zh_subtitles_enabled() and meta.get("language") == "英文" \
             and meta.get("subtitle_status") == "pending":
-        raise BuildError("英文期中文字幕未完成（subtitle_status=pending），拒绝投稿")
+        raise BuildError("英文集中文字幕未完成（subtitle_status=pending），拒绝投稿")
     if uploader is None:
         from ..bilibili_uploader import BilibiliUploader
 

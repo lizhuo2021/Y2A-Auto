@@ -116,7 +116,7 @@ class StateProgressTest(unittest.TestCase):
         state = CompilationState(self.db)
         state.upsert_episode({
             "episode": ep_no, "language": "英文", "status": status,
-            "title": f"第{ep_no}期",
+            "title": f"第{ep_no}集",
             "items": [{"video_id": f"v{ep_no}", "title": "歌",
                        "category": "English single", "duration": 120}]})
         return state
@@ -166,7 +166,7 @@ class TaskProgressTextTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db = os.path.join(tmp, "tasks.db")
             _make_tasks_db(db)
-            ep = {"episode": 2, "status": "building", "title": "英文儿歌合集 第2期",
+            ep = {"episode": 2, "status": "building", "title": "英文儿歌合集 第2集",
                   "progress": make_progress("merge_burn", 72, "合并并烧录中文字幕 50%")}
             self.assertIn("72%", progress_text(ep))
             sync_episode_task(ep, db)
@@ -214,7 +214,7 @@ class RoutesProgressTest(unittest.TestCase):
         state = CompilationState(self.db)
         state.upsert_episode({
             "episode": 2, "language": "英文", "status": "building",
-            "title": "英文儿歌合集 第2期",
+            "title": "英文儿歌合集 第2集",
             "items": [{"video_id": "en1", "title": "ABC",
                        "category": "English single", "duration": 120}]})
         state.set_progress(2, "merge_burn", 60, "合并并烧录中文字幕 20%")
@@ -232,7 +232,7 @@ class RoutesProgressTest(unittest.TestCase):
         state = CompilationState(self.db)
         state.upsert_episode({
             "episode": 2, "language": "英文", "status": "building",
-            "title": "英文儿歌合集 第2期",
+            "title": "英文儿歌合集 第2集",
             "items": [{"video_id": "en1", "title": "ABC",
                        "category": "English single", "duration": 120}]})
         old = (datetime.now().astimezone()

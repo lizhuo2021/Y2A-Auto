@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""往期全可编辑 + 单条投稿同步标记单测。"""
+"""往集全可编辑 + 单条投稿同步标记单测。"""
 
 import json
 import os
@@ -108,7 +108,7 @@ class EpisodeEditTest(unittest.TestCase):
         used = {i["video_id"]: i["used"] for i in data["items"]}
         self.assertTrue(used["single1"])
         self.assertFalse(used["zh2"])  # 仅下载未投稿不标
-        # 单发过的不能再入期
+        # 单发过的不能再加入合集
         resp = self.client.post("/compilation/api/plan",
                                 json={"video_ids": ["single1"]})
         self.assertEqual(resp.status_code, 400)

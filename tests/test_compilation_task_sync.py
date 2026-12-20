@@ -44,7 +44,7 @@ class TaskSyncTest(unittest.TestCase):
         return out
 
     def test_build_lifecycle_single_row(self):
-        ep = {"episode": 2, "status": "building", "title": "英文儿歌合集 第2期"}
+        ep = {"episode": 2, "status": "building", "title": "英文儿歌合集 第2集"}
         self.assertEqual(sync_episode_task(ep, self.db), "compilation-ep2")
         ep = {**ep, "status": "built", "video_path": "/tmp/ep2.mp4"}
         sync_episode_task(ep, self.db)

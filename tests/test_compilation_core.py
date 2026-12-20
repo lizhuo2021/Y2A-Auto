@@ -67,7 +67,7 @@ class PlannerTests(unittest.TestCase):
         est = estimate_remaining(pool, used_ids={"zh0"})
         self.assertEqual(est["by_language"]["中文"]["videos"], 7)
         self.assertEqual(est["by_language"]["英文"]["videos"], 4)
-        # 30分钟窗口：中文 7*10min -> 3 期（3+3+1）；英文 4*10min -> 2 期（3+1）
+        # 30分钟窗口：中文 7*10min -> 3 集（3+3+1）；英文 4*10min -> 2 集（3+1）
         self.assertEqual(est["by_language"]["中文"]["estimated_episodes"], 3)
         self.assertEqual(est["by_language"]["英文"]["estimated_episodes"], 2)
         self.assertEqual(est["estimated_remaining_episodes"], 5)
@@ -92,19 +92,19 @@ class MetadataTests(unittest.TestCase):
     def test_title_zh_no_subtitle_suffix(self):
         self.assertEqual(
             build_title("中文", 30 * 60 + 37, 1),
-            "中文儿歌合集｜wekiz 经典启蒙儿歌31分钟超长版 第1期",
+            "中文儿歌合集｜wekiz 经典启蒙儿歌31分钟超长版 第1集",
         )
 
     def test_title_en_no_subtitle_suffix_by_default_and_rounds_minutes(self):
         # 中文字幕默认不处理：标题/标签不带「中文字幕」；39分29秒->39，39分31秒->40
         self.assertIn("39分钟", build_title("英文", 39 * 60 + 29, 2))
         title = build_title("英文", 39 * 60 + 31, 2)
-        self.assertEqual(title, "英文儿歌合集｜wekiz 经典启蒙儿歌40分钟超长版 第2期")
+        self.assertEqual(title, "英文儿歌合集｜wekiz 经典启蒙儿歌40分钟超长版 第2集")
         self.assertNotIn("中文字幕", tags_for("英文"))
         # 开关开时恢复旧格式
         self.assertEqual(
             build_title("英文", 39 * 60 + 31, 2, zh_subtitles=True),
-            "英文儿歌合集｜wekiz 经典启蒙儿歌40分钟超长版 第2期 中文字幕")
+            "英文儿歌合集｜wekiz 经典启蒙儿歌40分钟超长版 第2集 中文字幕")
         self.assertIn("中文字幕", tags_for("英文", zh_subtitles=True))
 
     def test_douyin_caption_five_topics_each_trailing_space(self):
@@ -241,13 +241,13 @@ class StateTests(unittest.TestCase):
             self.assertEqual(eps[0]["video_ids"], ["a"])
 
     def test_legacy_pending_migrated_to_skipped(self):
-        # 存量英文期 pending（如第2期）开关关时启动迁移为 skipped
+        # 存量英文集 pending（如第2集）开关关时启动迁移为 skipped
         with tempfile.TemporaryDirectory() as tmp:
             db = os.path.join(tmp, "compilation.db")
             with CompilationState(db) as st:
                 st.upsert_episode({
                     "episode": 2, "language": "英文", "status": "built",
-                    "title": "英文儿歌合集｜wekiz 经典启蒙儿歌31分钟超长版 第2期 中文字幕",
+                    "title": "英文儿歌合集｜wekiz 经典启蒙儿歌31分钟超长版 第2集 中文字幕",
                     "subtitle_status": "pending", "items": []})
             with CompilationState(db) as st:
                 ep = st.get_episode(2)

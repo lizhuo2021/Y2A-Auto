@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""阶段4：英文期中文字幕链路单测（假翻译器，不联网）。"""
+"""阶段4：英文集中文字幕链路单测（假翻译器，不联网）。"""
 import json
 import os
 import tempfile

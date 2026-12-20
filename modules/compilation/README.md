@@ -47,14 +47,14 @@ app.register_blueprint(create_compilation_blueprint(login_required=login_require
 </li>
 ```
 
-## 3. 配置确认（英文期字幕）
+## 3. 配置确认（英文集字幕）
 
-- 中文字幕默认不处理（英文歌直接出英文，靠 B站 AI 字幕）：英文期
+- 中文字幕默认不处理（英文歌直接出英文，靠 B站 AI 字幕）：英文集
   `subtitle_status=skipped`，标题/标签不带「中文字幕」，不拦截投稿；
-  存量 pending 期（如第2期）启动时自动迁移为 skipped。
+  存量 pending 的集（如第2集）启动时自动迁移为 skipped。
 - 恢复字幕链路：环境变量 `COMPILATION_ZH_SUBTITLES=1`（代码保留未删）。
   开启后 `YOUTUBE_AUTO_GENERATED_SUBTITLES_ENABLED` 必须开启，否则下载
-  不带字幕、英文期合成会明确报错；翻译沿用 `SUBTITLE_OPENAI_*` 配置。
+  不带字幕、英文集合成会明确报错；翻译沿用 `SUBTITLE_OPENAI_*` 配置。
 - 作者池 = YouTube 监控里配置的频道；wekiz 不在监控里就先加进去。
 
 ## 4. 导入旧 state 与存量池
@@ -67,19 +67,19 @@ docker exec y2a-auto python -m modules.compilation \
   --catalog downloads/wekizsong-catalog.json --dry-run
 ```
 
-核对 dry-run 输出：下一期期号、语言、约 30 分钟、已用歌曲被排除。
+核对 dry-run 输出：下一集的集号、语言、约 30 分钟、已用歌曲被排除。
 8 首双语合集歌曲是否标 used，导入前先定（未定则可能重复选歌）。
 
 ## 5. 验收清单
 
 - [ ] 打开 http://127.0.0.1:5050/compilation ，候选池能看到监控作者的歌
 - [ ] 拖放排序、增删歌曲，总时长/预计标题实时更新；混排被拦截
-- [ ] 合成一期英文期：成品五件套在 `~/Downloads/儿歌视频自媒体/<视频名>/`，
+- [ ] 合成一集英文的：成品五件套在 `~/Downloads/儿歌视频自媒体/<视频名>/`，
       metadata 里 subtitle_status=skipped（开字幕开关时为 done 且已烧录）
 - [ ] 封面替换横 1600×1200 / 竖 1200×1600 校验生效
 - [ ] 投稿信息复制：标题/分类27/标签/转载来源/抖音 5 话题带空格
-- [ ] 投稿一期，B站转载来源与分类无误；标 published 后已用歌曲不再入选
-- [ ] 中文期合成一期（字幕状态 not_needed）
+- [ ] 投稿一集，B站转载来源与分类无误；标 published 后已用歌曲不再入选
+- [ ] 合成一集中文的（字幕状态 not_needed）
 
 ## 6. 旧脚本归档（验收通过后执行，本步只写不做）
 
