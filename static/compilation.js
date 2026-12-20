@@ -10,6 +10,13 @@
 
   const $ = (id) => document.getElementById(id);
   const fmtDur = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const ytUrl = (item) => `https://www.youtube.com/watch?v=${encodeURIComponent(item.video_id)}`;
+  const ytLink = (item) => `<a class="comp-yt" href="${ytUrl(item)}" target="_blank" rel="noopener"
+      title="在 YouTube 打开" aria-label="在 YouTube 打开"><i class="bi bi-youtube"></i></a>`;
+  // 拖放数据约定：候选池 pool:<video_id>，编排区 plan:<index>
+  const DRAG_TYPE = 'application/x-compilation';
 
   function showAlert(message, type = 'danger') {
     const box = $('compilationAlert');
@@ -44,8 +51,7 @@
       let title = `${lang}儿歌合集｜wekiz 经典启蒙儿歌${minutes}分钟超长版 第${episodeNo || '-'}期`;
       if (lang === '英文') title += ' 中文字幕';
       $('planTitle').textContent = title;
-      $('planSummary').textContent =
-        `${plan.length}首 · ${fmtDur(total)}（目标约30分钟）`;
+      $('planSummary').textContent = `${plan.length}首 · 总时长 ${fmtDur(total)}`;
     } else {
       $('planTitle').textContent = '尚未选歌';
       $('planSummary').textContent = '';
@@ -54,37 +60,60 @@
 
     const list = $('planList');
     list.innerHTML = '';
+    if (!plan.length) {
+      list.innerHTML = '<div class="comp-plan-empty">从左侧候选池拖歌曲到这里<br>或勾选加入</div>';
+      return;
+    }
     plan.forEach((item, idx) => {
-      const li = document.createElement('li');
-      li.className = 'list-group-item d-flex justify-content-between align-items-center';
-      li.draggable = true;
-      li.dataset.index = idx;
-      li.innerHTML = `<span><i class="bi bi-grip-vertical text-muted"></i> ${item.title}
-        <small class="text-muted">${item.channel || ''} · ${fmtDur(item.duration || 0)}</small></span>`;
+      const row = document.createElement('div');
+      row.className = 'comp-row';
+      row.draggable = true;
+      row.dataset.index = idx;
+      row.innerHTML = `<i class="bi bi-grip-vertical comp-grip"></i>
+        <span class="text-muted">${idx + 1}.</span>
+        <span class="comp-main-text">
+          <span class="comp-title" title="${esc(item.title)}">${esc(item.title)}</span>
+          <span class="comp-meta">${esc(item.channel || '')} · ${esc(item.language || '')} · ${fmtDur(item.duration || 0)}</span>
+        </span>${ytLink(item)}`;
       const remove = document.createElement('button');
       remove.className = 'btn btn-sm btn-outline-danger';
       remove.textContent = '移出';
       remove.onclick = () => { plan.splice(idx, 1); renderPlan(); renderPool(); };
-      li.appendChild(remove);
-      li.addEventListener('dragstart', (e) => {
-        e.dataTransfer.setData('text/plain', String(idx));
+      row.appendChild(remove);
+      row.addEventListener('dragstart', (e) => {
+        e.dataTransfer.setData(DRAG_TYPE, `plan:${idx}`);
+        e.dataTransfer.setData('text/plain', item.title);
         e.dataTransfer.effectAllowed = 'move';
       });
-      li.addEventListener('dragover', (e) => e.preventDefault());
-      li.addEventListener('drop', (e) => {
+      row.addEventListener('dragover', (e) => {
+        if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
         e.preventDefault();
-        const from = Number(e.dataTransfer.getData('text/plain'));
-        const to = Number(li.dataset.index);
-        if (Number.isNaN(from) || from === to) return;
-        const [moved] = plan.splice(from, 1);
-        plan.splice(to, 0, moved);
-        renderPlan();
+        e.dataTransfer.dropEffect = 'move';
       });
-      list.appendChild(li);
+      row.addEventListener('drop', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        $('planList').classList.remove('comp-drop-active');
+        const data = e.dataTransfer.getData(DRAG_TYPE);
+        const rect = row.getBoundingClientRect();
+        const after = e.clientY > rect.top + rect.height / 2;
+        let to = Number(row.dataset.index) + (after ? 1 : 0);
+        if (data.startsWith('pool:')) {
+          addToPlanById(data.slice(5), to);
+        } else if (data.startsWith('plan:')) {
+          const from = Number(data.slice(5));
+          if (Number.isNaN(from)) return;
+          const [moved] = plan.splice(from, 1);
+          if (from < to) to -= 1;
+          plan.splice(to, 0, moved);
+          renderPlan();
+        }
+      });
+      list.appendChild(row);
     });
   }
 
-  function addToPlan(item) {
+  function addToPlan(item, insertAt) {
     if (plan.some((i) => i.video_id === item.video_id)) return;
     const lang = planLanguage();
     if (lang && item.language !== lang) {
@@ -96,39 +125,54 @@
       showAlert(`《${item.title}》非 CC BY，不能入期`);
       return;
     }
-    plan.push(item);
+    if (insertAt == null || insertAt >= plan.length) plan.push(item);
+    else plan.splice(Math.max(0, insertAt), 0, item);
     renderPlan();
     renderPool();
+  }
+
+  function addToPlanById(videoId, insertAt) {
+    const item = pool.find((i) => i.video_id === videoId);
+    if (!item) { showAlert('该歌曲不在当前候选池列表中，先清除筛选再拖'); return; }
+    if (item.used || item.selectable === false) {
+      showAlert(`《${item.title}》不可选${item.exclusion_reason ? '：' + item.exclusion_reason : ''}`);
+      return;
+    }
+    addToPlan(item, insertAt);
   }
 
   function renderPool() {
     const list = $('poolList');
     list.innerHTML = '';
     if (!pool.length) {
-      list.innerHTML = '<div class="text-muted p-2">候选池为空：先在 YouTube 监控里配置作者频道。</div>';
+      list.innerHTML = '<div class="text-muted p-3">候选池为空：先在 YouTube 监控里配置作者频道。</div>';
       return;
     }
     pool.forEach((item) => {
-      const row = document.createElement('label');
-      row.className = 'list-group-item d-flex align-items-center gap-2';
       const checked = plan.some((i) => i.video_id === item.video_id);
+      const selectable = !item.used && item.selectable !== false;
+      const row = document.createElement('div');
+      row.className = 'comp-row' + (checked ? ' in-plan' : '')
+        + (selectable ? '' : ' unselectable');
+      row.draggable = selectable && !checked;
       const cc = item.cc_by === true ? '<span class="badge bg-success">CC BY</span>'
         : item.cc_by === false ? '<span class="badge bg-danger">非 CC BY</span>'
         : '<span class="badge bg-warning text-dark">未核验</span>';
-      const unclassified = !item.category;
+      const note = item.used ? ' · 已用'
+        : item.exclusion_reason ? ` · <span class="text-danger">${esc(item.exclusion_reason)}，不可选</span>`
+        : !item.category ? ' · 非单曲/待确认，不可选' : '';
       row.innerHTML = `<input type="checkbox" class="form-check-input" ${checked ? 'checked' : ''}
-          ${(item.used || item.selectable === false) && !checked ? 'disabled' : ''}>
-        <span class="flex-grow-1">${item.title}<br>
-        <small class="text-muted">${item.channel || ''} · ${item.language || '未分类'} · ${fmtDur(item.duration || 0)}
-        ${item.used ? '· 已用' : ''}${item.exclusion_reason
-          ? `· <span class="text-danger">${item.exclusion_reason}，不可选</span>`
-          : unclassified ? '· 非单曲/待确认，不可选' : ''}</small></span>${cc}`;
+          ${!selectable && !checked ? 'disabled' : ''} aria-label="加入本期">
+        <span class="comp-main-text">
+          <span class="comp-title" title="${esc(item.title)}">${esc(item.title)}</span>
+          <span class="comp-meta">${esc(item.channel || '')} · ${esc(item.language || '未分类')} · ${fmtDur(item.duration || 0)}${note}</span>
+        </span>${cc}${ytLink(item)}`;
       if (item.cc_by === null || item.cc_by === undefined) {
         const vb = document.createElement('button');
         vb.type = 'button';
         vb.className = 'btn btn-sm btn-outline-warning';
         vb.textContent = '核验';
-        vb.onclick = (e) => { e.preventDefault(); verifyItem(item); };
+        vb.onclick = () => verifyItem(item);
         row.appendChild(vb);
       }
       row.querySelector('input').onchange = (e) => {
@@ -138,14 +182,31 @@
           renderPlan(); renderPool();
         }
       };
+      row.addEventListener('dragstart', (e) => {
+        e.dataTransfer.setData(DRAG_TYPE, `pool:${item.video_id}`);
+        e.dataTransfer.setData('text/plain', item.title);
+        e.dataTransfer.effectAllowed = 'copyMove';
+      });
       list.appendChild(row);
     });
   }
 
   function renderMonitorSync(report) {
     const box = $('monitorSyncInfo');
-    if (!box) return;
-    if (!report || !report.authors) { box.innerHTML = ''; return; }
+    const summary = $('monitorSummary');
+    if (!box || !report || !report.authors) {
+      if (box) box.innerHTML = '';
+      if (summary) summary.textContent = '监控作者同步详情';
+      return;
+    }
+    const t = report.totals || {};
+    if (summary) {
+      summary.textContent = `监控作者同步 · 入池 ${t.pooled ?? 0} 首`
+        + ` · 黑名单拦截 ${t.blocked_blacklist ?? 0}`
+        + ` · 含韩语已排除 ${t.excluded_korean ?? 0}`
+        + (t.excluded_other_language ? ` · 其他语言已排除 ${t.excluded_other_language}` : '')
+        + ` · 最近同步 ${report.last_sync_at || '-'}`;
+    }
     const rows = report.authors.map((a) => {
       const ids = (a.channel_ids || []).join(', ') || '无频道ID';
       let badge;
@@ -156,18 +217,12 @@
         : ` · 发现 ${a.discovered} · 未核验 ${a.unverified} · 非单曲 ${a.skipped_non_single}`
           + (a.excluded_korean ? ` · 含韩语已排除 ${a.excluded_korean}` : '')
           + (a.excluded_other_language ? ` · 其他语言已排除 ${a.excluded_other_language}` : '');
-      return `<div class="d-flex justify-content-between border-bottom py-1">
-        <span><strong>${a.name || '未命名监控'}</strong>
-        <small class="text-muted">${ids}</small>${extra}</span>${badge}</div>`;
+      return `<div class="d-flex justify-content-between align-items-center border-bottom py-1">
+        <span><strong>${esc(a.name || '未命名监控')}</strong>
+        <small class="text-muted">${esc(ids)}</small>${extra}</span>${badge}</div>`;
     }).join('');
-    box.innerHTML = `<div class="text-muted mb-1">监控作者同步 · 最近同步 ${report.last_sync_at || '-'}`
-      + ` · 入池 ${report.totals?.pooled ?? 0} · 黑名单拦截 ${report.totals?.blocked_blacklist ?? 0}`
-      + ` · 含韩语已排除 ${report.totals?.excluded_korean ?? 0}`
-      + (report.totals?.excluded_other_language
-        ? ` · 其他语言已排除 ${report.totals.excluded_other_language}` : '')
-      + (report.totals?.corrected_stock
-        ? ` · 存量误归已修正 ${report.totals.corrected_stock}` : '')
-      + `</div>${rows}`;
+    box.innerHTML = rows
+      + (t.corrected_stock ? `<div class="text-muted py-1">存量误归已修正 ${t.corrected_stock} 首</div>` : '');
   }
 
   async function verifyItem(item) {
@@ -189,7 +244,7 @@
     });
     const data = await api(`/compilation/api/pool?${params}`);
     pool = data.items;
-    $('syncInfo').textContent = `已同步单条投稿 ${data.synced_single_count ?? 0} 首（自动排除）`;
+    $('syncInfo').textContent = `单条投稿已排除 ${data.synced_single_count ?? 0} 首`;
     renderMonitorSync(data.monitor_sync);
     episodeNo = data.next_episode;
     const authorSel = $('filterAuthor');
@@ -324,7 +379,7 @@
       $('detailPublishBtn').disabled = !ep.can_publish;
       $('loadPlanBtn').disabled = !d.can_load_plan;
       $('detailTracks').innerHTML = (ep.items || []).map((t) =>
-        `<li>${t.title} <small class="text-muted">${fmtDur(t.duration || 0)}</small></li>`).join('');
+        `<li>${esc(t.title)} <small class="text-muted">${fmtDur(t.duration || 0)}</small> ${ytLink(t)}</li>`).join('');
       $('postingInfoText').textContent = d.posting_info;
       $('postingInfoBox').classList.remove('d-none');
       $('episodeDetailBox').scrollIntoView({ behavior: 'smooth' });
@@ -450,6 +505,31 @@
     await navigator.clipboard.writeText($('postingInfoText').textContent);
     showAlert('投稿信息已复制', 'success');
   };
+
+  // 编排区整体作为拖放目标：拖到空白处追加到末尾
+  const planListEl = $('planList');
+  planListEl.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    planListEl.classList.add('comp-drop-active');
+  });
+  planListEl.addEventListener('dragleave', (e) => {
+    if (!planListEl.contains(e.relatedTarget)) planListEl.classList.remove('comp-drop-active');
+  });
+  planListEl.addEventListener('drop', (e) => {
+    e.preventDefault();
+    planListEl.classList.remove('comp-drop-active');
+    const data = e.dataTransfer.getData(DRAG_TYPE);
+    if (data.startsWith('pool:')) addToPlanById(data.slice(5));
+    else if (data.startsWith('plan:')) {
+      const from = Number(data.slice(5));
+      if (Number.isNaN(from)) return;
+      const [moved] = plan.splice(from, 1);
+      plan.push(moved);
+      renderPlan();
+    }
+  });
 
   loadPool().catch((e) => showAlert(e.message));
   loadEpisodes().catch((e) => showAlert(e.message));

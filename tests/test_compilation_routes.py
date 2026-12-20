@@ -4,6 +4,7 @@
 import io
 import json
 import os
+import pathlib
 import tempfile
 import unittest
 
@@ -85,6 +86,15 @@ class CompilationRoutesTest(unittest.TestCase):
         self.assertIn("视频合成", html)
         self.assertIn("候选池", html)
         self.assertIn("compilation.js", html)
+        # 布局重做：工具栏 + 折叠同步详情 + sticky 编排区；不展示每期时长目标字眼
+        self.assertIn("monitorDetails", html)
+        self.assertIn("comp-plan-sticky", html)
+        self.assertNotIn("每期约30分钟", html)
+        self.assertNotIn("目标约30分钟", html)
+        js = pathlib.Path("static/compilation.js").read_text(encoding="utf-8")
+        self.assertIn("youtube.com/watch?v=", js)  # 候选池/编排区 YouTube 直达
+        self.assertIn("pool:", js)  # 候选池拖入编排区
+        self.assertNotIn("目标约30分钟", js)
 
     def test_pool_filter_and_hide_non_cc(self):
         data = self.client.get("/compilation/api/pool").get_json()
