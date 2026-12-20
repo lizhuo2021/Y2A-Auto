@@ -26,22 +26,39 @@
   .comp-pool-list { max-height:calc(100vh - 340px); min-height:240px; overflow-y:auto; }
   @media (max-width: 991.98px) { .comp-pool-list { max-height:420px; } }
 
-  .comp-row { display:flex; align-items:center; gap:.5rem; padding:.45rem .75rem;
-    border-bottom:1px solid #f1f3f5; }
+  /* 行布局固定栅格：各列宽固定，标题省略不挤压，徽标/按钮不跳动 */
+  .comp-row { display:grid; align-items:center; column-gap:.5rem; padding:.45rem .75rem;
+    border-bottom:1px solid #f1f3f5; min-height:3.4rem; box-sizing:border-box; }
+  .comp-pool-row { grid-template-columns:1.75rem minmax(0,1fr) 4.25rem 3.25rem 2rem; }
+  .comp-plan-row { grid-template-columns:1.25rem 1.75rem minmax(0,1fr) 2rem 3.5rem; }
   .comp-row:hover { background:#f8f9fa; }
   .comp-row.in-plan { background:#eef5ff; }
   .comp-row.unselectable { opacity:.65; }
   .comp-row[draggable="true"] { cursor:grab; }
   .comp-row[draggable="true"]:active { cursor:grabbing; }
-  .comp-row .comp-main-text { flex:1 1 auto; min-width:0; }
+  .comp-check { display:flex; align-items:center; justify-content:center; width:1.75rem; }
+  .comp-check .form-check-input { width:1.05rem; height:1.05rem; margin:0; flex:0 0 auto; }
+  .comp-row .comp-main-text { min-width:0; overflow:hidden; }
   .comp-row .comp-title { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
     font-size:.925rem; line-height:1.35; }
   .comp-row .comp-meta { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
     color:#6c757d; font-size:.8rem; line-height:1.35; }
-  .comp-row .badge { flex:0 0 auto; }
-  .comp-yt { flex:0 0 auto; color:#dc3545; font-size:1.05rem; line-height:1; padding:.15rem; }
+  .comp-badge-slot { width:4.25rem; display:flex; justify-content:center; }
+  .comp-badge-slot .badge { width:100%; text-align:center; white-space:nowrap;
+    overflow:hidden; text-overflow:ellipsis; padding:.35em .25em; }
+  .comp-verify-slot { width:3.25rem; display:flex; justify-content:center; }
+  .comp-verify-slot .btn { width:100%; white-space:nowrap; padding:.2rem 0; font-size:.8rem; }
+  .comp-yt { width:2rem; text-align:center; color:#dc3545; font-size:1.05rem; line-height:1; }
   .comp-yt:hover { color:#b02a37; }
-  .comp-grip { color:#adb5bd; flex:0 0 auto; cursor:grab; }
+  .comp-grip { color:#adb5bd; cursor:grab; text-align:center; }
+  .comp-plan-index { text-align:right; white-space:nowrap; }
+  .comp-remove-btn { width:3.5rem; white-space:nowrap; padding:.2rem 0; font-size:.8rem; }
+  @media (max-width: 575.98px) {
+    .comp-pool-row { grid-template-columns:1.5rem minmax(0,1fr) 3.75rem 2.75rem 1.75rem; column-gap:.35rem; }
+    .comp-badge-slot { width:3.75rem; }
+    .comp-verify-slot { width:2.75rem; }
+    .comp-yt { width:1.75rem; }
+  }
 
   .comp-plan-head { padding:.75rem 1rem; border-bottom:1px solid #e9ecef; }
   .comp-plan-title { font-weight:600; word-break:break-all; }

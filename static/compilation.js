@@ -66,17 +66,17 @@
     }
     plan.forEach((item, idx) => {
       const row = document.createElement('div');
-      row.className = 'comp-row';
+      row.className = 'comp-row comp-plan-row';
       row.draggable = true;
       row.dataset.index = idx;
       row.innerHTML = `<i class="bi bi-grip-vertical comp-grip"></i>
-        <span class="text-muted">${idx + 1}.</span>
+        <span class="text-muted comp-plan-index">${idx + 1}.</span>
         <span class="comp-main-text">
           <span class="comp-title" title="${esc(item.title)}">${esc(item.title)}</span>
           <span class="comp-meta">${esc(item.channel || '')} · ${esc(item.language || '')} · ${fmtDur(item.duration || 0)}</span>
         </span>${ytLink(item)}`;
       const remove = document.createElement('button');
-      remove.className = 'btn btn-sm btn-outline-danger';
+      remove.className = 'btn btn-sm btn-outline-danger comp-remove-btn';
       remove.textContent = '移出';
       remove.onclick = () => { plan.splice(idx, 1); renderPlan(); renderPool(); };
       row.appendChild(remove);
@@ -152,7 +152,7 @@
       const checked = plan.some((i) => i.video_id === item.video_id);
       const selectable = !item.used && item.selectable !== false;
       const row = document.createElement('div');
-      row.className = 'comp-row' + (checked ? ' in-plan' : '')
+      row.className = 'comp-row comp-pool-row' + (checked ? ' in-plan' : '')
         + (selectable ? '' : ' unselectable');
       row.draggable = selectable && !checked;
       const cc = item.cc_by === true ? '<span class="badge bg-success">CC BY</span>'
@@ -161,19 +161,20 @@
       const note = item.used ? ' · 已用'
         : item.exclusion_reason ? ` · <span class="text-danger">${esc(item.exclusion_reason)}，不可选</span>`
         : !item.category ? ' · 非单曲/待确认，不可选' : '';
-      row.innerHTML = `<input type="checkbox" class="form-check-input" ${checked ? 'checked' : ''}
-          ${!selectable && !checked ? 'disabled' : ''} aria-label="加入本期">
+      // 固定栅格：勾选/内容/徽标/核验/YouTube 各占固定列，无核验按钮时留空槽位防跳动
+      row.innerHTML = `<span class="comp-check"><input type="checkbox" class="form-check-input" ${checked ? 'checked' : ''}
+          ${!selectable && !checked ? 'disabled' : ''} aria-label="加入本期"></span>
         <span class="comp-main-text">
           <span class="comp-title" title="${esc(item.title)}">${esc(item.title)}</span>
           <span class="comp-meta">${esc(item.channel || '')} · ${esc(item.language || '未分类')} · ${fmtDur(item.duration || 0)}${note}</span>
-        </span>${cc}${ytLink(item)}`;
+        </span><span class="comp-badge-slot">${cc}</span><span class="comp-verify-slot"></span>${ytLink(item)}`;
       if (item.cc_by === null || item.cc_by === undefined) {
         const vb = document.createElement('button');
         vb.type = 'button';
         vb.className = 'btn btn-sm btn-outline-warning';
         vb.textContent = '核验';
         vb.onclick = () => verifyItem(item);
-        row.appendChild(vb);
+        row.querySelector('.comp-verify-slot').appendChild(vb);
       }
       row.querySelector('input').onchange = (e) => {
         if (e.target.checked) addToPlan(item);
