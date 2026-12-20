@@ -252,8 +252,41 @@ class StateTests(unittest.TestCase):
             with CompilationState(db) as st:
                 ep = st.get_episode(2)
                 self.assertEqual(ep["subtitle_status"], "skipped")
-                # 已生成标题不强制改，页面可编辑
                 self.assertIn("中文字幕", ep["title"])
+
+    def test_legacy_qi_naming_migrated_to_ji(self):
+        # 存量「第N期」标题/成品目录/文件名/投稿信息启动时统一改「第N集」
+        with tempfile.TemporaryDirectory() as tmp:
+            stem = "英文儿歌合集｜wekiz 经典启蒙儿歌30分钟超长版 第2期"
+            out_dir = os.path.join(tmp, stem)
+            os.makedirs(out_dir)
+            for name in (f"{stem}.mp4", f"{stem}-横版封面.jpg"):
+                open(os.path.join(out_dir, name), "w").close()
+            with open(os.path.join(out_dir, f"{stem}-投稿信息.txt"),
+                      "w", encoding="utf-8") as f:
+                f.write(f"标题：{stem}\n")
+            db = os.path.join(tmp, "compilation.db")
+            with CompilationState(db) as st:
+                st.upsert_episode({
+                    "episode": 2, "language": "英文", "status": "published",
+                    "title": stem, "output_dir": out_dir,
+                    "video_path": os.path.join(out_dir, f"{stem}.mp4"),
+                    "items": []})
+                st.update_episode_fields(
+                    2, metadata_json='{"title": "' + stem + '"}')
+            with CompilationState(db) as st:
+                ep = st.get_episode(2)
+            new_stem = stem.replace("第2期", "第2集")
+            self.assertEqual(ep["title"], new_stem)
+            self.assertEqual(ep["output_dir"], os.path.join(tmp, new_stem))
+            self.assertTrue(os.path.exists(
+                os.path.join(tmp, new_stem, f"{new_stem}.mp4")))
+            self.assertTrue(os.path.exists(
+                os.path.join(tmp, new_stem, f"{new_stem}-横版封面.jpg")))
+            with open(os.path.join(tmp, new_stem, f"{new_stem}-投稿信息.txt"),
+                      encoding="utf-8") as f:
+                self.assertIn("第2集", f.read())
+            self.assertIn("第2集", ep["metadata_json"])
 
 
 class CoverTests(unittest.TestCase):

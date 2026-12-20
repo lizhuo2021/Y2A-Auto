@@ -135,6 +135,51 @@ class CompilationState:
                 "UPDATE compilation_episodes SET subtitle_status='skipped' "
                 "WHERE language='英文' AND subtitle_status='pending'")
         c.commit()
+        self._migrate_episode_naming()
+
+    def _migrate_episode_naming(self) -> None:
+        """集数称谓统一「第N集」（zhuo 2026-12-20 定）：存量「第N期」
+        标题/成品目录/文件名/投稿信息一并改名。幂等，改完不再触发；
+        目录已手动改名或暂不可达时只更新 DB 字符串与新目录对齐。"""
+        rows = self._conn.execute(
+            "SELECT episode, title, output_dir, video_path, metadata_json "
+            "FROM compilation_episodes").fetchall()
+        for row in rows:
+            ep_no = int(row["episode"])
+            old, new = f"第{ep_no}期", f"第{ep_no}集"
+            fields = {k: (row[k] or "") for k in
+                      ("title", "output_dir", "video_path", "metadata_json")}
+            if not any(old in v for v in fields.values()):
+                continue
+            output_dir = fields["output_dir"]
+            if old in output_dir:
+                new_dir = output_dir.replace(old, new)
+                try:
+                    if os.path.isdir(output_dir) and not os.path.exists(new_dir):
+                        for name in os.listdir(output_dir):
+                            if old in name:
+                                os.rename(os.path.join(output_dir, name),
+                                          os.path.join(output_dir,
+                                                       name.replace(old, new)))
+                        os.rename(output_dir, new_dir)
+                    if os.path.isdir(new_dir):
+                        for name in os.listdir(new_dir):
+                            if name.endswith(("-投稿信息.txt", "-metadata.json")):
+                                path = os.path.join(new_dir, name)
+                                with open(path, encoding="utf-8") as f:
+                                    text = f.read()
+                                if old in text:
+                                    with open(path, "w", encoding="utf-8") as f:
+                                        f.write(text.replace(old, new))
+                except OSError:
+                    pass  # 目录改名失败不阻断启动，DB 标题照常迁移
+            self._conn.execute(
+                "UPDATE compilation_episodes SET title=?, output_dir=?, "
+                "video_path=?, metadata_json=? WHERE episode=?",
+                tuple(fields[k].replace(old, new) for k in
+                      ("title", "output_dir", "video_path", "metadata_json"))
+                + (ep_no,))
+        self._conn.commit()
 
     # ---- episodes ----
     def upsert_episode(self, episode: dict) -> None:
