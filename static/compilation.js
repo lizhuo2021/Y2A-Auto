@@ -372,6 +372,22 @@
         return b;
       };
       mkBtn('详情/编辑', 'btn-primary', () => openDetail(ep.episode));
+      // 失败/已计划/已合成未投稿：直达重新合成，不用先载入编排；
+      // building/published（及投稿中）不显示
+      if (['failed', 'planned', 'built'].includes(ep.status)) {
+        const rebuildBtn = mkBtn('重新合成',
+          ep.status === 'failed' ? 'btn-warning' : 'btn-outline-warning', async () => {
+            const overwrite = ep.status === 'built' ? '现有成品会被覆盖。' : '';
+            if (!confirm(`确认按原曲目重新合成第${ep.episode}期？${overwrite}`)) return;
+            rebuildBtn.disabled = true;
+            try {
+              await api(`/compilation/api/episodes/${ep.episode}/build`,
+                { method: 'POST', body: '{}' });
+              showToast(`第${ep.episode}期开始重新合成，状态自动刷新`, 'success');
+              loadEpisodes();
+            } catch (e) { showToast(e.message); rebuildBtn.disabled = false; }
+          });
+      }
       mkBtn('投稿', ep.can_publish ? 'btn-success' : 'btn-outline-success', async () => {
         if (!confirm(`确认投稿第${ep.episode}期？请先核对投稿信息。`)) return;
         try {

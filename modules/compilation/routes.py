@@ -644,6 +644,8 @@ def create_compilation_blueprint(
                 return err(f"第{ep_no}期不存在，先保存计划", 404)
             if ep.get("status") == "building":
                 return err(f"第{ep_no}期正在合成")
+            if ep.get("status") == "uploading":
+                return err(f"第{ep_no}期正在投稿，不能重新合成")
             if ep.get("status") == "published":
                 return err(f"第{ep_no}期已投稿，不能重新合成")
             state.upsert_episode({**ep, "status": "building", "error_message": "",

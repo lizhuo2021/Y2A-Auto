@@ -184,6 +184,37 @@ class CompilationRoutesTest(unittest.TestCase):
         preview = self.client.get("/compilation/api/episodes/1/cover/horizontal")
         self.assertEqual(preview.status_code, 200)
 
+    def test_rebuild_button_and_statuses(self):
+        # 往期行「重新合成」直达按钮：failed/planned/built 显示，
+        # building/published 不显示；确认弹窗后直调 build 接口
+        js = pathlib.Path("static/compilation.js").read_text(encoding="utf-8")
+        self.assertIn("['failed', 'planned', 'built'].includes(ep.status)", js)
+        self.assertIn("mkBtn('重新合成'", js)
+        self.assertIn("确认按原曲目重新合成第${ep.episode}期？", js)
+        self.assertIn("`/compilation/api/episodes/${ep.episode}/build`", js)
+        # 后端：planned/built/failed 可直接重跑（不用载入编排），曲目不变
+        self.client.post("/compilation/api/plan", json={"video_ids": ["zh1", "zh2"]})
+        for status in ("planned", "built", "failed"):
+            state = CompilationState(self.db)
+            state.update_episode_fields(1, status=status)
+            state.close()
+            before = len(self.built)
+            data = self.client.post(
+                "/compilation/api/episodes/1/build", json={}).get_json()
+            self.assertTrue(data["success"], (status, data))
+            self.assertEqual(len(self.built), before + 1)
+            self.assertEqual([i["video_id"] for i in self.built[-1].items],
+                             ["zh1", "zh2"])
+        # building/uploading/published 拒绝重新合成
+        for status in ("building", "uploading", "published"):
+            state = CompilationState(self.db)
+            state.update_episode_fields(1, status=status)
+            state.close()
+            resp = self.client.post("/compilation/api/episodes/1/build", json={})
+            self.assertEqual(resp.status_code, 400, status)
+            self.assertIn("不能重新合成" if status != "building" else "正在合成",
+                          resp.get_json()["message"])
+
     def test_mark_published(self):
         self.client.post("/compilation/api/plan", json={"video_ids": ["zh1"]})
         resp = self.client.post("/compilation/api/episodes/1/mark-published",
