@@ -22,7 +22,8 @@ from typing import Callable, Optional
 
 from flask import Blueprint, jsonify, redirect, render_template, request, send_file, session, url_for
 
-from .builder import BuildRequest, build_episode, make_license_fetcher, publish_episode
+from .builder import BuildDeps, BuildRequest, build_episode, make_license_fetcher, publish_episode
+from .subtitles import EnglishSubtitleProcessor
 from .catalog import build_pool, get_author_pool, get_monitor_videos, verify_license
 from .cover import COVER_SIZES, CoverSizeError, validate_cover_size
 from .metadata import build_metadata, build_title, posting_info_text
@@ -323,7 +324,10 @@ def create_compilation_blueprint(
                        if cache.get(i["video_id"], {}).get("cc_by") is False]
                 if bad:
                     raise RuntimeError(f"以下歌曲非 CC BY，已永久跳过，请重新编排: {bad}")
-            runner = build_runner or build_episode
+            runner = build_runner or (
+                lambda req: build_episode(req, deps=BuildDeps(
+                    subtitle_processor=EnglishSubtitleProcessor(
+                        task_id=f"compilation-ep{ep_no}"))))
             result = runner(BuildRequest(episode_no=ep_no, language=ep["language"],
                                          items=items))
             state.upsert_episode({

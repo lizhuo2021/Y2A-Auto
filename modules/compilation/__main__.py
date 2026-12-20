@@ -15,7 +15,8 @@ import json
 import os
 import sys
 
-from .builder import BuildRequest, build_episode, make_license_fetcher, publish_episode
+from .builder import BuildDeps, BuildRequest, build_episode, make_license_fetcher, publish_episode
+from .subtitles import EnglishSubtitleProcessor
 from .catalog import build_pool, get_author_pool, get_monitor_videos, verify_license
 from .metadata import build_title
 from .planner import estimate_remaining, next_episode_number, plan_episode
@@ -103,7 +104,8 @@ def main(argv=None) -> int:
         result = build_episode(BuildRequest(
             episode_no=ep_no, language=plan["language"], items=items,
             output_root=args.output_root,
-        ))
+        ), deps=BuildDeps(subtitle_processor=EnglishSubtitleProcessor(
+            task_id=f"compilation-ep{ep_no}")))
         state.upsert_episode({"episode": ep_no, "language": plan["language"],
                               "status": "built", "title": title,
                               "total_duration": result.total_duration,

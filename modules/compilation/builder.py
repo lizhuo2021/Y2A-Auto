@@ -8,7 +8,7 @@
 - CC BY 核验 fetcher：容器内直接调 yt-dlp（旧脚本是 docker exec 自调用，这里去掉那层）
 
 英文期中文字幕：subtitle_* 链路依赖任务级配置（翻译模型/质检/样式），
-本阶段做可插拔接口 SubtitleProcessor + 英文字幕偏移合并工具；
+具体实现见 subtitles.EnglishSubtitleProcessor（阶段4：合并->翻译->烧录）；
 未注入处理器时英文期照常合成但在结果里标 subtitle_status='pending'，
 不假装已有中文字幕（标题仍按规范带「中文字幕」，投稿前须确认）。
 
@@ -68,6 +68,7 @@ class BuildResult:
     posting_info_path: str
     total_duration: float
     subtitle_status: str = "not_needed"  # not_needed / pending / done
+    subtitle_report: dict = field(default_factory=dict)  # 字幕覆盖/缺失记录（阶段4）
     bvid: Optional[str] = None
 
 
@@ -160,7 +161,13 @@ def merge_videos(inputs: list[str], output: str, subtitle_srt: Optional[str] = N
     graph = ";".join(parts) + f";{concat_in}concat=n={n}:v=1:a=1[vout][aout]"
     if subtitle_srt:
         esc = subtitle_srt.replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
-        graph += f";[vout]subtitles='{esc}'[vsub]"
+        # 烧录中文字幕：字体用 fonts/ 内置（与 task_manager 一致 fontsdir=fonts，
+        # 字体名沿用 config SUBTITLE_FONT_NAME）
+        font = os.path.splitext(os.path.basename(
+            str(_load_config().get("SUBTITLE_FONT_NAME") or "NotoSansCJKsc-Regular.otf")))[0]
+        style = f"FontName={font},FontSize=20,Outline=2,Shadow=1,MarginV=36,Alignment=2"
+        graph += (f";[vout]subtitles='{esc}':fontsdir=fonts:charenc=UTF-8"
+                  f":force_style='{style}'[vsub]")
         vmap = "[vsub]"
     else:
         vmap = "[vout]"
@@ -306,10 +313,12 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
     # 英文期中文字幕（可插拔；未注入则 pending，不假装完成）
     subtitle_srt = None
     subtitle_status = "not_needed"
+    subtitle_report: dict = {}
     if language == "英文":
         subtitle_status = "pending"
         if deps.subtitle_processor is not None:
             subtitle_srt = deps.subtitle_processor(items, downloads, work_dir)
+            subtitle_report = dict(getattr(deps.subtitle_processor, "last_report", {}) or {})
             if subtitle_srt and os.path.exists(subtitle_srt):
                 subtitle_status = "done"
             else:
@@ -335,6 +344,8 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
         cover_vertical_path=cover_vertical_path, total_seconds=total,
     )
     meta["subtitle_status"] = subtitle_status
+    if subtitle_report:
+        meta["subtitle_report"] = subtitle_report
     metadata_path = os.path.join(output_dir, f"{stem}-metadata.json")
     with open(metadata_path, "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=2)
@@ -348,6 +359,7 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
         cover_vertical_path=cover_vertical_path, metadata_path=metadata_path,
         posting_info_path=posting_info_path, total_duration=total,
         subtitle_status=subtitle_status,
+        subtitle_report=subtitle_report,
     )
 
 
