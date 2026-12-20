@@ -435,42 +435,80 @@ def detect_wekiz_outro(path: str, duration: float) -> bool:
 
 def outro_trims(items: list[dict], downloads: list[dict], detector) -> list[float]:
     """每首要裁掉的片尾秒数：只有非末首且检测到品牌片尾才裁 7.7 秒。"""
+    return [tail for _head, tail in plan_trims(items, downloads, detector)]
+
+
+def plan_trims(items: list[dict], downloads: list[dict],
+               detector) -> list[tuple[float, float]]:
+    """每首 (片头裁秒, 片尾裁秒)：手动设置优先，未设置走自动规则。
+
+    item.trim_start / trim_end 为 None（页面弹窗留空=自动）时：
+    片头不裁；片尾非末首且检测到品牌帧裁 7.7 秒，末首保留。
+    手动填了数字（含 0=不裁）就按数字裁，不再自动检测叠加。
+    页面预设（去品牌片头/片尾/头尾都去/不修剪）就是往这两个字段填
+    7.7/0 的快捷方式，填完仍可改数字。
+    """
     trims = []
     for idx, (item, dl) in enumerate(zip(items, downloads)):
-        trim = 0.0
-        if idx < len(items) - 1:
+        manual_head = item.get("trim_start")
+        manual_tail = item.get("trim_end")
+        head = float(manual_head) if manual_head is not None else 0.0
+        if manual_tail is not None:
+            tail = float(manual_tail)
+        elif idx < len(items) - 1:
+            tail = 0.0
             duration = float(item.get("duration") or 0)
             try:
                 if detector(dl["video_path"], duration):
-                    trim = WEKIZ_OUTRO_SECONDS
+                    tail = WEKIZ_OUTRO_SECONDS
             except Exception:
                 logger.warning("品牌片尾检测失败，不裁 %s",
                                item.get("video_id"), exc_info=True)
-        trims.append(trim)
+        else:
+            tail = 0.0
+        duration = float(item.get("duration") or 0)
+        if head < 0 or tail < 0 or (duration and head + tail >= duration - 1):
+            raise BuildError(
+                f"修剪设置不合理《{item.get('name') or item.get('video_id')}》："
+                f"片头裁 {head}s + 片尾裁 {tail}s，歌曲时长 {duration:.0f}s，"
+                "保留段至少 1 秒")
+        trims.append((head, tail))
     return trims
 
 
-def _merge_filter_graph(ends: list[Optional[float]]) -> str:
-    """concat 滤镜图；ends[i] 非空时第 i 首只取到该秒（裁品牌片尾）。"""
+def _merge_filter_graph(segments: list) -> str:
+    """concat 滤镜图；segments[i] 是 (start, end) 保留区间（秒，None=到边），
+    也兼容旧写法 float/None（只裁片尾到该秒）。"""
     parts = []
-    for i, end in enumerate(ends):
-        vtrim = f"trim=end={end:.3f},setpts=PTS-STARTPTS," if end else ""
-        atrim = f"atrim=end={end:.3f},asetpts=PTS-STARTPTS," if end else ""
+    for i, seg in enumerate(segments):
+        if isinstance(seg, (tuple, list)):
+            start, end = seg
+        else:
+            start, end = None, seg
+        bounds = []
+        if start:
+            bounds.append(f"start={float(start):.3f}")
+        if end:
+            bounds.append(f"end={float(end):.3f}")
+        bound = ":".join(bounds)
+        vtrim = f"trim={bound},setpts=PTS-STARTPTS," if bound else ""
+        atrim = f"atrim={bound},asetpts=PTS-STARTPTS," if bound else ""
         parts.append(
             f"[{i}:v]{vtrim}scale=1920:1080:force_original_aspect_ratio=decrease,"
             f"pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=30,setsar=1[v{i}];"
             f"[{i}:a]{atrim}aresample=48000[a{i}]"
         )
-    concat_in = "".join(f"[v{i}][a{i}]" for i in range(len(ends)))
-    return ";".join(parts) + f";{concat_in}concat=n={len(ends)}:v=1:a=1[vout][aout]"
+    concat_in = "".join(f"[v{i}][a{i}]" for i in range(len(segments)))
+    return ";".join(parts) + f";{concat_in}concat=n={len(segments)}:v=1:a=1[vout][aout]"
 
 
 def merge_videos(inputs: list[str], output: str, subtitle_srt: Optional[str] = None,
                  progress_callback=None, total_duration: float = 0,
-                 trims: Optional[list[float]] = None) -> None:
+                 trims: Optional[list] = None) -> None:
     """ffmpeg 合并：统一 1920x1080（16:9 不变形，黑边填充）、30fps、H.264/AAC，顺序=输入顺序。
 
-    trims 与 inputs 等长：第 i 首裁掉末尾 trims[i] 秒（品牌片尾），0=不裁。
+    trims 与 inputs 等长：第 i 首 (片头裁秒, 片尾裁秒)，也兼容单个
+    float（只裁片尾）；0=不裁。
     progress_callback(percent 0-100) 来自 ffmpeg -progress 的 out_time/总时长；
     带 subtitle_srt 时同一次编码完成烧录，进度即烧录进度。
     """
@@ -479,12 +517,17 @@ def merge_videos(inputs: list[str], output: str, subtitle_srt: Optional[str] = N
     for p in inputs:
         cmd += ["-i", p]
     trims = list(trims or [])
-    ends: list[Optional[float]] = []
+    segments: list[tuple[Optional[float], Optional[float]]] = []
     for i, p in enumerate(inputs):
-        trim = float(trims[i]) if i < len(trims) else 0.0
-        end = probe_duration(p) - trim if trim > 0 else 0.0
-        ends.append(end if end > 0 else None)
-    graph = _merge_filter_graph(ends)
+        trim = trims[i] if i < len(trims) else 0.0
+        if isinstance(trim, (tuple, list)):
+            head, tail = float(trim[0] or 0), float(trim[1] or 0)
+        else:
+            head, tail = 0.0, float(trim or 0)
+        end = probe_duration(p) - tail if tail > 0 else 0.0
+        segments.append((head if head > 0 else None,
+                         end if end > 0 else None))
+    graph = _merge_filter_graph(segments)
     if subtitle_srt:
         esc = subtitle_srt.replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
         # 烧录中文字幕：字体用 fonts/ 内置（与 task_manager 一致 fontsdir=fonts，
@@ -694,21 +737,23 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
                 if dl.get("reused")
                 else f"已下载 {idx + 1}/{n} 首 {name}{size_suffix}")
 
-    # 品牌片尾去重：非末首检测到 wekiz 片尾就裁掉，片头保留作衔接，
-    # 衔接处只播下一首片头一段；末首片尾保留。时长/章节/字幕偏移
-    # 都按裁后时长算（item duration 在此改成裁后值，编排原时长不回写 DB）。
-    trims = [0.0] * n
-    if "wekiz" in f"{request.brand} {request.author}".lower():
-        trims = outro_trims(items, downloads,
-                            deps.outro_detector or detect_wekiz_outro)
-        for item, trim in zip(items, trims):
-            if trim:
-                item["duration"] = max(0.0, float(item["duration"]) - trim)
-                item["outro_trimmed"] = trim
-        trimmed = sum(1 for t in trims if t)
-        if trimmed:
-            logger.info("品牌片尾去重：裁掉 %d 首片尾（每首 %.1fs）",
-                        trimmed, WEKIZ_OUTRO_SECONDS)
+    # 片头/片尾修剪：页面弹窗手动设置（trim_start/trim_end，含预设填的
+    # 7.7/0）优先；未设置走自动规则——片头保留作衔接，非末首检测到
+    # wekiz 品牌片尾裁 7.7 秒，末首片尾保留。时长/章节/字幕偏移都按
+    # 裁后时长算（item duration 改成裁后值，编排原时长不回写 DB）。
+    detector = (deps.outro_detector or detect_wekiz_outro) \
+        if "wekiz" in f"{request.brand} {request.author}".lower() \
+        else (lambda path, duration: False)
+    trims = plan_trims(items, downloads, detector)
+    for item, (head, tail) in zip(items, trims):
+        if head or tail:
+            item["duration"] = max(0.0, float(item["duration"]) - head - tail)
+            item["trim_start_applied"] = head
+            item["trim_end_applied"] = tail
+            if tail:
+                item["outro_trimmed"] = tail
+    if any(head or tail for head, tail in trims):
+        logger.info("修剪：%s", [(h, t) for h, t in trims if h or t])
 
     total = sum(float(i["duration"]) for i in items)
     stem = build_stem(language, total, request.episode_no, request.brand)
@@ -785,8 +830,10 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
         zh_subtitles=zh_subtitles,
     )
     meta["subtitle_status"] = subtitle_status
-    if any(trims):
-        meta["outro_trimmed_tracks"] = sum(1 for t in trims if t)
+    if any(tail for _head, tail in trims):
+        meta["outro_trimmed_tracks"] = sum(1 for _h, tail in trims if tail)
+    if any(head for head, _tail in trims):
+        meta["head_trimmed_tracks"] = sum(1 for head, _t in trims if head)
     if subtitle_srt and os.path.exists(subtitle_srt):
         # 中文字幕文本落成品目录，页面可查看/核对（五件套之外）
         zh_copy = os.path.join(output_dir, f"{stem}-中文字幕.srt")

@@ -79,6 +79,8 @@ class CompilationState:
                 category TEXT DEFAULT '',
                 language TEXT DEFAULT '',
                 duration REAL DEFAULT 0,
+                trim_start REAL DEFAULT NULL,
+                trim_end REAL DEFAULT NULL,
                 PRIMARY KEY (episode, position)
             );
             CREATE TABLE IF NOT EXISTS compilation_pool (
@@ -124,6 +126,11 @@ class CompilationState:
         for col in ("subtitle_status", "error_message", "metadata_json", "progress_json"):
             if col not in cols:
                 c.execute(f"ALTER TABLE compilation_episodes ADD COLUMN {col} TEXT DEFAULT ''")
+        # 每首手动修剪（NULL=自动规则，数字含 0=按数字裁）
+        track_cols = {r[1] for r in c.execute("PRAGMA table_info(compilation_tracks)")}
+        for col in ("trim_start", "trim_end"):
+            if col not in track_cols:
+                c.execute(f"ALTER TABLE compilation_tracks ADD COLUMN {col} REAL DEFAULT NULL")
         # 语言判定原因/简介（韩语误归修正与页面展示）
         pool_cols = {r[1] for r in c.execute("PRAGMA table_info(compilation_pool)")}
         for col in ("description", "exclusion_reason"):
@@ -233,7 +240,7 @@ class CompilationState:
             )
             for pos, item in enumerate(items):
                 self._conn.execute(
-                    "INSERT INTO compilation_tracks VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO compilation_tracks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         ep_no,
                         pos,
@@ -242,6 +249,8 @@ class CompilationState:
                         item.get("category", ""),
                         item.get("language", episode.get("language", "")),
                         float(item.get("duration") or 0),
+                        item.get("trim_start"),
+                        item.get("trim_end"),
                     ),
                 )
                 self._conn.execute(

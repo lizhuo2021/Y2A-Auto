@@ -16,6 +16,7 @@ from modules.compilation.builder import (
     build_episode,
     merge_srt_with_offsets,
     outro_trims,
+    plan_trims,
     publish_episode,
 )
 from modules.compilation.planner import MAX_S, MIN_S, TARGET_S, plan_episode
@@ -172,6 +173,27 @@ class TestOutroTrim(unittest.TestCase):
         self.assertIn("[1:v]scale=", graph)
         self.assertIn("[1:a]aresample=", graph)
         self.assertIn("concat=n=2:v=1:a=1", graph)
+        # 手动修剪头尾：保留区间 start..end
+        graph = _merge_filter_graph([(7.7, 112.3), (None, None)])
+        self.assertIn("[0:v]trim=start=7.700:end=112.300,setpts=PTS-STARTPTS,scale=", graph)
+        self.assertIn("[0:a]atrim=start=7.700:end=112.300,asetpts=PTS-STARTPTS,aresample=", graph)
+
+    def test_manual_trim_overrides_auto(self):
+        items = _items(3)
+        items[0].update(trim_start=7.7, trim_end=7.7)   # 预设：头尾都去品牌
+        items[1].update(trim_start=0, trim_end=0)       # 预设：不修剪
+        # items[2] 未设置：末首自动保留片尾
+        downloads = [{"video_path": f"v{i}.mp4"} for i in range(3)]
+        self.assertEqual(plan_trims(items, downloads, lambda p, d: True),
+                         [(7.7, 7.7), (0.0, 0.0), (0.0, 0.0)])
+        # 手动只设片头，片尾仍走自动（非末首检测到品牌裁 7.7）
+        items[1].update(trim_start=5, trim_end=None)
+        self.assertEqual(plan_trims(items, downloads, lambda p, d: True)[1],
+                         (5.0, WEKIZ_OUTRO_SECONDS))
+        # 修剪太多报错
+        items[0].update(trim_start=100, trim_end=30)
+        with self.assertRaises(BuildError):
+            plan_trims(items, downloads, lambda p, d: True)
 
     def test_build_episode_durations_and_chapters_after_trim(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -189,7 +211,8 @@ class TestOutroTrim(unittest.TestCase):
                                outro_detector=lambda p, d: True),
             )
             self.assertEqual(captured["trims"],
-                             [WEKIZ_OUTRO_SECONDS, WEKIZ_OUTRO_SECONDS, 0.0])
+                             [(0.0, WEKIZ_OUTRO_SECONDS),
+                              (0.0, WEKIZ_OUTRO_SECONDS), (0.0, 0.0)])
             self.assertAlmostEqual(result.total_duration,
                                    360 - 2 * WEKIZ_OUTRO_SECONDS)
             meta = json.load(open(result.metadata_path, encoding="utf-8"))
@@ -208,6 +231,24 @@ class TestOutroTrim(unittest.TestCase):
             self.assertEqual(result.total_duration, 360)
             meta = json.load(open(result.metadata_path, encoding="utf-8"))
             self.assertNotIn("outro_trimmed_tracks", meta)
+
+    def test_build_episode_manual_head_tail_trim(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeDeps(tmp)
+            items = _items(2)
+            items[0].update(trim_start=7.7, trim_end=7.7)
+            items[1].update(trim_start=0, trim_end=0)
+            result = build_episode(
+                BuildRequest(episode_no=3, language="中文", items=items,
+                             output_root=tmp),
+                deps=fake.deps(outro_detector=lambda p, d: True),
+            )
+            self.assertAlmostEqual(result.total_duration, 240 - 15.4)
+            meta = json.load(open(result.metadata_path, encoding="utf-8"))
+            self.assertEqual(meta["head_trimmed_tracks"], 1)
+            self.assertEqual(meta["outro_trimmed_tracks"], 1)
+            self.assertEqual([c["timestamp"] for c in meta["chapters"]],
+                             ["00:00", "01:45"])
 
 
 class TestSrtMerge(unittest.TestCase):

@@ -30,7 +30,7 @@
   .comp-row { display:grid; align-items:center; column-gap:.5rem; padding:.45rem .75rem;
     border-bottom:1px solid #f1f3f5; min-height:3.4rem; box-sizing:border-box; }
   .comp-pool-row { grid-template-columns:1.75rem minmax(0,1fr) 4.25rem 3.25rem 2rem; }
-  .comp-plan-row { grid-template-columns:1.25rem 1.75rem minmax(0,1fr) 2rem 3.5rem; }
+  .comp-plan-row { grid-template-columns:1.25rem 1.75rem minmax(0,1fr) 2rem 3.5rem 3.5rem; }
   .comp-row:hover { background:#f8f9fa; }
   .comp-row.in-plan { background:#eef5ff; }
   .comp-row.unselectable { opacity:.65; }
@@ -53,6 +53,10 @@
   .comp-grip { color:#adb5bd; cursor:grab; text-align:center; }
   .comp-plan-index { text-align:right; white-space:nowrap; }
   .comp-remove-btn { width:3.5rem; white-space:nowrap; padding:.2rem 0; font-size:.8rem; }
+  .comp-trim-btn { width:3.5rem; white-space:nowrap; padding:.2rem 0; font-size:.8rem; }
+  .comp-trim-btn.is-set { font-weight:600; }
+  .comp-trim-presets { display:flex; flex-wrap:wrap; gap:.4rem; }
+  .comp-trim-presets .btn.active { font-weight:600; }
   @media (max-width: 575.98px) {
     .comp-pool-row { grid-template-columns:1.5rem minmax(0,1fr) 3.75rem 2.75rem 1.75rem; column-gap:.35rem; }
     .comp-badge-slot { width:3.75rem; }
@@ -199,7 +203,11 @@
         <div class="card comp-plan-sticky">
             <div class="card-header d-flex justify-content-between align-items-center">
                 <span><i class="bi bi-list-ol"></i> 本集编排</span>
-                <span class="badge bg-secondary" id="planEpisodeBadge">第-集</span>
+                <span class="d-flex align-items-center gap-2">
+                    <button class="btn btn-sm btn-outline-secondary" id="bulkTrimBtn">
+                        <i class="bi bi-scissors"></i> 批量修剪</button>
+                    <span class="badge bg-secondary" id="planEpisodeBadge">第-集</span>
+                </span>
             </div>
             <div class="comp-plan-head d-flex justify-content-between align-items-baseline gap-2">
                 <span class="comp-plan-title" id="planTitle">尚未选歌</span>
@@ -312,6 +320,49 @@
             <pre id="postingInfoText" class="bg-light p-3" style="white-space:pre-wrap"></pre>
         </div>
     </div>
+</div>
+
+<!-- 修剪弹窗：单首/批量，预设快速填入，数字可改，留空=自动 -->
+<div class="modal fade" id="trimModal" tabindex="-1" aria-labelledby="trimModalTitle" aria-hidden="true">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="trimModalTitle">修剪</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+      </div>
+      <div class="modal-body">
+        <div class="text-muted small mb-2" id="trimTargetInfo"></div>
+        <label class="form-label">预设（点选填入，可再改数字）</label>
+        <div class="comp-trim-presets mb-3" id="trimPresets">
+          <button type="button" class="btn btn-sm btn-outline-primary" data-preset="auto">自动（默认）</button>
+          <button type="button" class="btn btn-sm btn-outline-primary" data-preset="tail">只去片尾品牌</button>
+          <button type="button" class="btn btn-sm btn-outline-primary" data-preset="head">只去片头品牌</button>
+          <button type="button" class="btn btn-sm btn-outline-primary" data-preset="both">头尾都去品牌</button>
+          <button type="button" class="btn btn-sm btn-outline-primary" data-preset="none">不修剪</button>
+        </div>
+        <div class="row g-3">
+          <div class="col-6">
+            <label class="form-label" for="trimStartInput">片头去掉（秒）</label>
+            <input class="form-control" id="trimStartInput" type="number" min="0" step="0.1" placeholder="自动">
+          </div>
+          <div class="col-6">
+            <label class="form-label" for="trimEndInput">片尾去掉（秒）</label>
+            <input class="form-control" id="trimEndInput" type="number" min="0" step="0.1" placeholder="自动">
+          </div>
+        </div>
+        <div class="form-text mt-2">
+          留空 = 自动：片头保留作衔接，片尾非末首自动去掉品牌动画约 7.7 秒、末首保留。
+          填数字（含 0）就按数字裁，不再自动叠加。品牌动画实测 7.7 秒，预设按 7.7 填。
+        </div>
+        <div class="mt-2" id="trimRetainedInfo"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary me-auto" id="trimResetBtn">恢复自动</button>
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+        <button type="button" class="btn btn-primary" id="trimSaveBtn">保存修剪</button>
+      </div>
+    </div>
+  </div>
 </div>
 {% endblock %}
 

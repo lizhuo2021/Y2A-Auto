@@ -90,7 +90,10 @@ class EnglishSubtitleProcessor:
         for item, dl in zip(items, downloads):
             srt = pick_english_srt(dl.get("subtitles_paths"))
             if srt:
-                parts.append((srt, offset, item))
+                # 片头修剪后字幕整体前移裁掉的秒数，与画面对齐
+                head_trim = float(item.get("trim_start_applied")
+                                  or item.get("trim_start") or 0)
+                parts.append((srt, offset - head_trim, item))
             else:
                 missing.append(item.get("video_id") or item.get("name") or "?")
             offset += float(item.get("duration") or 0)

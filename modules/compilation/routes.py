@@ -26,8 +26,8 @@ from typing import Callable, Optional
 
 from flask import Blueprint, jsonify, redirect, render_template, request, send_file, session, url_for
 
-from .builder import (BuildDeps, BuildRequest, build_episode, make_license_fetcher,
-                      make_placeholder_covers, publish_episode)
+from .builder import (WEKIZ_OUTRO_SECONDS, BuildDeps, BuildRequest, build_episode,
+                      make_license_fetcher, make_placeholder_covers, publish_episode)
 from .subtitles import EnglishSubtitleProcessor
 from .catalog import (ALLOWED_CATEGORIES, build_pool,
                       detect_language_exclusion, get_author_pool, get_monitor_authors,
@@ -53,6 +53,29 @@ _publish_locks_guard = threading.Lock()
 def _publish_lock(ep_no: int) -> threading.Lock:
     with _publish_locks_guard:
         return _publish_locks.setdefault(int(ep_no), threading.Lock())
+
+
+def _parse_trim(value):
+    """修剪秒数：None/空=自动，数字（含 0）=手动；非法抛 ValueError。"""
+    if value is None or value == "":
+        return None
+    seconds = float(value)
+    if seconds < 0:
+        raise ValueError("修剪秒数不能为负")
+    return seconds
+
+
+def _effective_duration(duration: float, trim_start, trim_end,
+                        is_last: bool) -> float:
+    """编排预览时长：手动修剪按数字，未设置片尾按自动规则估算
+    （非末首去品牌片尾 7.7 秒；合成时检测不到品牌帧则不裁，
+    成品时长以实际为准）。"""
+    head = float(trim_start) if trim_start is not None else 0.0
+    if trim_end is not None:
+        tail = float(trim_end)
+    else:
+        tail = 0.0 if is_last else WEKIZ_OUTRO_SECONDS
+    return max(0.0, float(duration or 0) - head - tail)
 
 
 def _default_login_required(f):
@@ -415,7 +438,26 @@ def create_compilation_blueprint(
             conflict = [v for v in video_ids if v in used_elsewhere]
             if conflict:
                 return err(f"以下歌曲已被其他集占用: {conflict}")
-            total = sum(float(i.get("duration") or 0) for i in items)
+            # 每首手动修剪 {video_id: {trim_start, trim_end}}，空=自动
+            raw_trims = data.get("trims") or {}
+            trims = {}
+            try:
+                for i in items:
+                    raw = raw_trims.get(i["video_id"]) or {}
+                    head = _parse_trim(raw.get("trim_start"))
+                    tail = _parse_trim(raw.get("trim_end"))
+                    duration = float(i.get("duration") or 0)
+                    if duration and (head or 0) + (tail or 0) >= duration - 1:
+                        return err(f"《{i.get('title', i['video_id'])}》修剪太多："
+                                   f"片头 {head or 0}s + 片尾 {tail or 0}s，"
+                                   f"歌曲时长 {duration:.0f}s，保留段至少 1 秒")
+                    trims[i["video_id"]] = (head, tail)
+            except (TypeError, ValueError) as e:
+                return err(f"修剪设置不合法: {e}")
+            total = sum(_effective_duration(
+                i.get("duration"), *trims[i["video_id"]],
+                is_last=(idx == len(items) - 1))
+                for idx, i in enumerate(items))
             title = build_title(language, total, ep_no, zh_subtitles=zh_subs())
             state.upsert_episode({
                 "episode": ep_no, "language": language, "status": "planned",
@@ -424,7 +466,9 @@ def create_compilation_blueprint(
                 "error_message": "",
                 "items": [{"video_id": i["video_id"], "title": i.get("title", ""),
                            "category": i.get("category", ""), "language": language,
-                           "duration": float(i.get("duration") or 0)} for i in items],
+                           "duration": float(i.get("duration") or 0),
+                           "trim_start": trims[i["video_id"]][0],
+                           "trim_end": trims[i["video_id"]][1]} for i in items],
             })
             return jsonify({"success": True, "episode": ep_no, "language": language,
                             "title": title, "total_duration": total})
@@ -460,7 +504,10 @@ def create_compilation_blueprint(
         if not ep:
             return None, None
         items = [{"video_id": t["video_id"], "name": t["title"],
-                  "duration": t["duration"]} for t in ep["items"]]
+                  "duration": _effective_duration(
+                      t["duration"], t.get("trim_start"), t.get("trim_end"),
+                      is_last=(idx == len(ep["items"]) - 1))}
+                 for idx, t in enumerate(ep["items"])]
         meta = build_metadata(episode_no=ep_no, language=ep["language"] or "中文",
                               items=items, zh_subtitles=zh_subs())
         meta_path = _output_file(ep.get("output_dir") or "", "-metadata.json")
@@ -589,7 +636,9 @@ def create_compilation_blueprint(
                 raise RuntimeError(f"第{ep_no}集不存在")
             report = _progress_reporter(state, ep_no)
             items = [{"video_id": t["video_id"], "name": t["title"], "title": t["title"],
-                      "duration": t["duration"], "category": t["category"]}
+                      "duration": t["duration"], "category": t["category"],
+                      "trim_start": t.get("trim_start"),
+                      "trim_end": t.get("trim_end")}
                      for t in ep["items"]]
             # 构建前逐条核 CC BY（与 CLI 一致）
             pool = {i["video_id"]: i for i in load_pool(state)}
@@ -946,6 +995,8 @@ def create_compilation_blueprint(
                     "language": t["language"] or ep["language"], "channel": "",
                     "cc_by": None})
                 item["used"] = False  # 本集自己的歌，编排区可增删
+                item["trim_start"] = t.get("trim_start")
+                item["trim_end"] = t.get("trim_end")
                 items.append(item)
             return jsonify({"success": True, "episode": ep_no,
                             "language": ep["language"], "items": items})

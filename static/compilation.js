@@ -71,8 +71,30 @@
     return plan.length ? plan[0].language : '';
   }
 
+  // 修剪：trim_start/trim_end 为 null/undefined=自动（片头保留，
+  // 片尾非末首自动去品牌约 7.7 秒）；数字含 0=手动按数字裁。
+  const BRAND_SECONDS = 7.7;
+  const TRIM_PRESETS = {
+    auto: [null, null],
+    tail: [0, BRAND_SECONDS],
+    head: [BRAND_SECONDS, 0],
+    both: [BRAND_SECONDS, BRAND_SECONDS],
+    none: [0, 0],
+  };
+  function effectiveDuration(item, idx, list = plan) {
+    const head = item.trim_start != null ? Number(item.trim_start) : 0;
+    const tail = item.trim_end != null ? Number(item.trim_end)
+      : (idx === list.length - 1 ? 0 : BRAND_SECONDS);
+    return Math.max(0, Number(item.duration || 0) - head - tail);
+  }
+  function trimLabel(item) {
+    if (item.trim_start == null && item.trim_end == null) return '';
+    const fmt = (v) => (v == null ? '自动' : `${Number(v)}s`);
+    return ` · 修剪 头${fmt(item.trim_start)}/尾${fmt(item.trim_end)}`;
+  }
+
   function renderPlan() {
-    const total = plan.reduce((sum, i) => sum + Number(i.duration || 0), 0);
+    const total = plan.reduce((sum, i, idx) => sum + effectiveDuration(i, idx), 0);
     const lang = planLanguage();
     $('planEpisodeBadge').textContent = episodeNo ? `第${episodeNo}集` : '第-集';
     if (plan.length) {
@@ -103,8 +125,14 @@
         <span class="text-muted comp-plan-index">${idx + 1}.</span>
         <span class="comp-main-text">
           <span class="comp-title" title="${esc(item.title)}">${esc(item.title)}</span>
-          <span class="comp-meta">${esc(item.channel || '')} · ${esc(item.language || '')} · ${fmtDur(item.duration || 0)}</span>
+          <span class="comp-meta">${esc(item.channel || '')} · ${esc(item.language || '')} · ${fmtDur(item.duration || 0)}${esc(trimLabel(item))}</span>
         </span>${ytLink(item)}`;
+      const trimBtn = document.createElement('button');
+      trimBtn.className = 'btn btn-sm btn-outline-secondary comp-trim-btn'
+        + (item.trim_start != null || item.trim_end != null ? ' is-set' : '');
+      trimBtn.textContent = '修剪';
+      trimBtn.onclick = () => openTrim(idx);
+      row.appendChild(trimBtn);
       const remove = document.createElement('button');
       remove.className = 'btn btn-sm btn-outline-danger comp-remove-btn';
       remove.textContent = '移出';
@@ -170,6 +198,89 @@
     }
     addToPlan(item, insertAt);
   }
+
+  // ---- 修剪弹窗（单首/批量共用，预设填入数字，可再改） ----
+  let trimTarget = null; // {idx} 单首；{bulk:true} 全部
+  let trimModal = null;
+  function parseTrimInput(id) {
+    const v = $(id).value.trim();
+    return v === '' ? null : Number(v);
+  }
+  function setTrimInputs(head, tail) {
+    $('trimStartInput').value = head == null ? '' : head;
+    $('trimEndInput').value = tail == null ? '' : tail;
+    updateTrimInfo();
+  }
+  function updateTrimInfo() {
+    const head = parseTrimInput('trimStartInput');
+    const tail = parseTrimInput('trimEndInput');
+    document.querySelectorAll('#trimPresets [data-preset]').forEach((btn) => {
+      const [ph, pt] = TRIM_PRESETS[btn.dataset.preset];
+      btn.classList.toggle('active', ph === head && pt === tail);
+    });
+    const retained = (item, idx, list) => {
+      const h = head != null ? head : 0;
+      const t = tail != null ? tail
+        : (idx === list.length - 1 ? 0 : BRAND_SECONDS);
+      return Math.max(0, Number(item.duration || 0) - h - t);
+    };
+    if (trimTarget?.bulk) {
+      const total = plan.reduce((s, i, idx) => s + retained(i, idx, plan), 0);
+      $('trimRetainedInfo').textContent =
+        `应用到全部 ${plan.length} 首后预计总时长 ${fmtDur(total)}`;
+    } else if (trimTarget) {
+      const item = plan[trimTarget.idx];
+      $('trimRetainedInfo').textContent = item
+        ? `保留 ${fmtDur(retained(item, trimTarget.idx, plan))}（原 ${fmtDur(item.duration || 0)}）`
+        : '';
+    }
+  }
+  function openTrim(idx) {
+    if (!plan.length) { showToast('编排区还没有歌曲', 'info'); return; }
+    trimTarget = idx == null ? { bulk: true } : { idx };
+    if (trimTarget.bulk) {
+      $('trimModalTitle').textContent = '批量修剪（全部歌曲）';
+      $('trimTargetInfo').textContent = `本集共 ${plan.length} 首，保存后每首都按此设置`;
+      setTrimInputs(null, null);
+    } else {
+      const item = plan[idx];
+      $('trimModalTitle').textContent = '修剪';
+      $('trimTargetInfo').textContent = `第 ${idx + 1} 首《${item.title}》· ${fmtDur(item.duration || 0)}`;
+      setTrimInputs(item.trim_start ?? null, item.trim_end ?? null);
+    }
+    trimModal = trimModal || new bootstrap.Modal($('trimModal'));
+    trimModal.show();
+  }
+  document.querySelectorAll('#trimPresets [data-preset]').forEach((btn) => {
+    btn.onclick = () => setTrimInputs(...TRIM_PRESETS[btn.dataset.preset]);
+  });
+  $('trimStartInput').oninput = updateTrimInfo;
+  $('trimEndInput').oninput = updateTrimInfo;
+  $('trimResetBtn').onclick = () => setTrimInputs(null, null);
+  $('bulkTrimBtn').onclick = () => openTrim(null);
+  $('trimSaveBtn').onclick = () => {
+    const head = parseTrimInput('trimStartInput');
+    const tail = parseTrimInput('trimEndInput');
+    if ([head, tail].some((v) => v != null && (Number.isNaN(v) || v < 0))) {
+      showToast('修剪秒数不能为负数');
+      return;
+    }
+    const targets = trimTarget?.bulk ? plan : [plan[trimTarget.idx]];
+    for (const item of targets) {
+      if ((head || 0) + (tail || 0) >= Number(item.duration || 0) - 1) {
+        showToast(`《${item.title}》修剪太多，保留段至少 1 秒`);
+        return;
+      }
+    }
+    for (const item of targets) {
+      item.trim_start = head;
+      item.trim_end = tail;
+    }
+    trimModal?.hide();
+    renderPlan();
+    showToast(trimTarget?.bulk ? '已应用到全部歌曲，保存计划后生效'
+      : '修剪已设置，保存计划后生效', 'success');
+  };
 
   function renderPool() {
     const list = $('poolList');
@@ -591,7 +702,7 @@
         : (ep.status === 'published' ? '已投稿' : '页面内投稿');
       $('loadPlanBtn').disabled = !d.can_load_plan;
       $('detailTracks').innerHTML = (ep.items || []).map((t) =>
-        `<li>${esc(t.title)} <small class="text-muted">${fmtDur(t.duration || 0)}</small> ${ytLink(t)}</li>`).join('');
+        `<li>${esc(t.title)} <small class="text-muted">${fmtDur(t.duration || 0)}${esc(trimLabel(t))}</small> ${ytLink(t)}</li>`).join('');
       $('postingInfoText').textContent = d.posting_info;
       $('postingInfoBox').classList.remove('d-none');
       $('episodeDetailBox').scrollIntoView({ behavior: 'smooth' });
@@ -691,7 +802,14 @@
     try {
       const data = await api('/compilation/api/plan', {
         method: 'POST',
-        body: JSON.stringify({ episode: episodeNo, video_ids: plan.map((i) => i.video_id) }),
+        body: JSON.stringify({
+          episode: episodeNo,
+          video_ids: plan.map((i) => i.video_id),
+          trims: Object.fromEntries(plan.map((i) => [i.video_id, {
+            trim_start: i.trim_start ?? null,
+            trim_end: i.trim_end ?? null,
+          }])),
+        }),
       });
       episodeNo = data.episode;
       showToast(`第${data.episode}集计划已保存：${data.title}`, 'success');

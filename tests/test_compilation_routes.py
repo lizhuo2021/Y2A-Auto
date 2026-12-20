@@ -125,6 +125,40 @@ class CompilationRoutesTest(unittest.TestCase):
         self.assertEqual([c["video_id"] for c in info["metadata"]["chapters"]],
                          ["zh2", "zh1"])
 
+    def test_save_plan_with_trims(self):
+        # 手动修剪（含预设填的 7.7/0）存入 tracks，预览时长按裁后估算
+        resp = self.client.post("/compilation/api/plan", json={
+            "video_ids": ["zh1", "zh2"],
+            "trims": {"zh1": {"trim_start": 7.7, "trim_end": 7.7},
+                      "zh2": {"trim_start": 0, "trim_end": 0}},
+        })
+        data = resp.get_json()
+        self.assertTrue(data["success"], data)
+        self.assertAlmostEqual(data["total_duration"], 120 - 15.4 + 130)
+        state = CompilationState(self.db)
+        ep = state.get_episode(1)
+        state.close()
+        self.assertEqual([(t["trim_start"], t["trim_end"]) for t in ep["items"]],
+                         [(7.7, 7.7), (0, 0)])
+        # 载入编排区带回修剪设置
+        loaded = self.client.post(
+            "/compilation/api/episodes/1/load-plan", json={}).get_json()
+        self.assertEqual([(i["trim_start"], i["trim_end"]) for i in loaded["items"]],
+                         [(7.7, 7.7), (0, 0)])
+        # 未设置=自动：非末首预览按去品牌片尾估算
+        resp = self.client.post("/compilation/api/plan",
+                                json={"video_ids": ["zh1", "zh2"]})
+        self.assertAlmostEqual(resp.get_json()["total_duration"], 120 - 7.7 + 130)
+        # 修剪太多/负数拒绝
+        resp = self.client.post("/compilation/api/plan", json={
+            "video_ids": ["zh1"],
+            "trims": {"zh1": {"trim_start": 100, "trim_end": 30}}})
+        self.assertEqual(resp.status_code, 400)
+        resp = self.client.post("/compilation/api/plan", json={
+            "video_ids": ["zh1"],
+            "trims": {"zh1": {"trim_start": -1, "trim_end": None}}})
+        self.assertEqual(resp.status_code, 400)
+
     def test_auto_plan(self):
         data = self.client.post("/compilation/api/auto-plan", json={}).get_json()
         self.assertTrue(data["success"])
