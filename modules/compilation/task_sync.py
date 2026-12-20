@@ -111,6 +111,16 @@ def sync_episode_task(ep: dict, tasks_db_path: Optional[str] = None,
                 "updated_at": now,
             }
             values = {k: v for k, v in values.items() if k in cols}
+            # 无变化不写：往集列表轮询会反复 sync，若每次都刷 updated_at，
+            # 任务列表时间永远显示「刚刚」。只有状态/进度/标题等真变了才更新。
+            existing = conn.execute(
+                f"SELECT {', '.join(values)} FROM tasks WHERE id = ?",
+                (values["id"],)).fetchone()
+            if existing is not None and all(
+                    (existing[i] or None) == (values[k] or None)
+                    or str(existing[i]) == str(values[k])
+                    for i, k in enumerate(values) if k != "updated_at"):
+                return task_id_for(ep_no)
             names = ", ".join(values)
             marks = ", ".join("?" for _ in values)
             updates = ", ".join(f"{k}=excluded.{k}" for k in values if k != "id")

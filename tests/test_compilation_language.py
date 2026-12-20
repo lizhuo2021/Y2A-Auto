@@ -47,6 +47,27 @@ class LanguageDetectTests(unittest.TestCase):
         # 中英混排无双语标记仍待确认（不误杀、不误归英文）
         self.assertIsNone(classify_single("六只小鸭子 | Six Little Ducks", 126))
 
+    def test_wekiz_bilingual_title_patterns(self):
+        # wekiz 双语单曲标题固定「English & Chinese」，全英文标题
+        # 以前误归纯英文（catalog 实测 13 首）
+        for title in (
+                "Head Shoulders Knees and Toes l English & Chinese l Wekiz Songs for Children",
+                "BINGO l English & Chinese l Wekiz Songs for Children",
+                "Wekiz Eng Chi 27",
+                "Twinkle Twinkle 中英双语版"):
+            self.assertEqual(classify_single(title, 200),
+                             "EN+ZH bilingual single", title)
+        # catalog 误标英文单曲时双语标记优先
+        self.assertEqual(classify_single(
+            "BINGO l English & Chinese", 246, "English single"),
+            "EN+ZH bilingual single")
+        # 英韩双语仍排除，不误判中英双语
+        self.assertEqual(classify_with_reason(
+            "Five Little Ducks | Korean & English", 286)[1], "韩语")
+        # and more 是 wekiz 合集命名，不是单曲
+        self.assertIsNone(classify_single(
+            "ABC Song and more｜Best Songs of Wekiz", 416, "English single"))
+
     def test_japanese_and_cyrillic_excluded(self):
         self.assertEqual(classify_with_reason("こどものうた", 120)[1], "日语")
         cat, lang, reason = classify_with_reason("Песенка для детей", 120)

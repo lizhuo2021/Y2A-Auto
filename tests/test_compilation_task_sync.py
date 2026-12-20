@@ -76,6 +76,24 @@ class TaskSyncTest(unittest.TestCase):
             self.assertNotIn(mapped, ("pending", "failed", "downloading",
                                       "encoding_video", "uploading"))
 
+    def test_unchanged_sync_keeps_updated_at(self):
+        # 往集列表轮询反复 sync：无变化不刷 updated_at，
+        # 否则任务列表时间永远「刚刚」
+        ep = {"episode": 2, "status": "published", "title": "t", "bvid": "BV1"}
+        sync_episode_task(ep, self.db)
+        conn = sqlite3.connect(self.db)
+        conn.execute("UPDATE tasks SET updated_at='2026-12-20 10:00:00'")
+        conn.commit()
+        conn.close()
+        sync_episode_task(ep, self.db)
+        sync_episode_task(ep, self.db)
+        self.assertEqual(self.rows()[0]["updated_at"], "2026-12-20 10:00:00")
+        # 真有变化（进度推进）才更新
+        sync_episode_task({**ep, "status": "building",
+                           "progress": {"stage": "download", "percent": 10,
+                                        "detail": "下载第1/12首"}}, self.db)
+        self.assertNotEqual(self.rows()[0]["updated_at"], "2026-12-20 10:00:00")
+
     def test_missing_tasks_table_noop(self):
         empty = os.path.join(self.tmp.name, "empty.db")
         sqlite3.connect(empty).close()

@@ -31,7 +31,7 @@ from .builder import (WEKIZ_OUTRO_SECONDS, BuildDeps, BuildRequest, build_episod
 from .subtitles import EnglishSubtitleProcessor
 from .catalog import (ALLOWED_CATEGORIES, build_pool,
                       detect_language_exclusion, get_author_pool, get_monitor_authors,
-                      normalize_author,
+                      is_bilingual_text, normalize_author,
                       get_monitor_videos, sync_monitor_pool, verify_license)
 from .cover import COVER_SIZES, CoverSizeError, validate_cover_size
 from .metadata import (build_metadata, build_title, initial_subtitle_status,
@@ -116,6 +116,12 @@ def _item_dict(item) -> dict:
     if excluded:
         d["language"], d["exclusion_reason"] = excluded
         d["category"] = ""
+    elif d.get("category") in ("English single", "Chinese single") \
+            and is_bilingual_text(d.get("title") or "",
+                                  d.get("description") or ""):
+        # 存量误归纯英文/中文的中英双语，展示与筛选按双语（集语言仍英文）
+        d["category"] = "EN+ZH bilingual single"
+        d["language"] = "英文"
     if not d["language"] and d.get("category"):
         from .catalog import LANG_OF_CATEGORY
 
@@ -127,6 +133,10 @@ def _item_dict(item) -> dict:
     d["selectable"] = bool(d.get("category") in ALLOWED_CATEGORIES
                            and not d.get("exclusion_reason")
                            and d.get("cc_by") is not False)
+    # 展示标签：双语单独标「中英双语」，language 仍为集语言（英文集）
+    d["language_label"] = ("中英双语"
+                           if d.get("category") == "EN+ZH bilingual single"
+                           else d["language"])
     return d
 
 
@@ -292,7 +302,13 @@ def create_compilation_blueprint(
             for it in items:
                 if it["video_id"] in skip or it.get("cc_by") is False:
                     continue
-                if language and it.get("language") != language:
+                if language == "中英双语":
+                    if it.get("category") != "EN+ZH bilingual single":
+                        continue
+                elif language and (it.get("language") != language
+                                   or it.get("category")
+                                   == "EN+ZH bilingual single"):
+                    # 英文/中文筛选只看纯语言，双语单独筛
                     continue
                 if author and author != it.get("author") \
                         and author != (it.get("channel_id") or ""):

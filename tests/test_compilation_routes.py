@@ -22,6 +22,9 @@ POOL = [
      "duration": 130, "channel": "wekiz song", "cc_by": None},
     {"video_id": "en1", "title": "Twinkle Twinkle", "category": "English single",
      "duration": 120, "channel": "wekiz song", "cc_by": True},
+    {"video_id": "bi1", "title": "BINGO l English & Chinese l Wekiz Songs",
+     "category": "English single",  # 存量误归，页面应按双语展示/筛选
+     "duration": 246, "channel": "wekiz song", "cc_by": True},
     {"video_id": "bad1", "title": "Not CC", "category": "English single",
      "duration": 100, "channel": "other", "cc_by": False},
 ]
@@ -97,6 +100,9 @@ class CompilationRoutesTest(unittest.TestCase):
         # 状态徽标按进度阶段显示：下载阶段「下载中」，不一律「合成中」
         self.assertIn("BUILD_STAGE_LABELS", js)
         self.assertIn("download: '下载中'", js)
+        # 开始合成成功后清空本集编排
+        self.assertIn("编排已清空", js)
+        self.assertIn("中英双语", html)  # 语言筛选含双语
         self.assertNotIn("目标约30分钟", js)
 
     def test_pool_filter_and_hide_non_cc(self):
@@ -108,6 +114,15 @@ class CompilationRoutesTest(unittest.TestCase):
         self.assertEqual({i["video_id"] for i in zh["items"]}, {"zh1", "zh2"})
         q = self.client.get("/compilation/api/pool?q=twinkle").get_json()
         self.assertEqual([i["video_id"] for i in q["items"]], ["en1"])
+        # 中英双语单独识别/筛选：英文筛选只看纯英文
+        bi = self.client.get(
+            "/compilation/api/pool?language=中英双语").get_json()
+        self.assertEqual([i["video_id"] for i in bi["items"]], ["bi1"])
+        self.assertEqual(bi["items"][0]["category"], "EN+ZH bilingual single")
+        self.assertEqual(bi["items"][0]["language_label"], "中英双语")
+        self.assertEqual(bi["items"][0]["language"], "英文")  # 集语言归英文集
+        en = self.client.get("/compilation/api/pool?language=英文").get_json()
+        self.assertEqual([i["video_id"] for i in en["items"]], ["en1"])
 
     def test_save_plan_mixed_language_rejected(self):
         resp = self.client.post("/compilation/api/plan",

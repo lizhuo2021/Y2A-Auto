@@ -43,7 +43,8 @@ BLACKLISTED_CHANNEL_KEYWORDS = (
 
 # 长合集/非单曲标题特征
 _COMPILATION_RE = re.compile(
-    r"合集|compilation|collection|full album|non-?stop|小时|hour|分钟超长|超长版",
+    r"合集|compilation|collection|full album|non-?stop|小时|hour|分钟超长|超长版|"
+    r"\band more\b",
     re.IGNORECASE,
 )
 # 语言文字检测（入池阶段提前识别，不等合成）：
@@ -67,6 +68,18 @@ _JAPANESE_TEXT_RE = re.compile(
     r"日本語|日语|japanese\s+(version|song|nursery)|in\s+japanese", re.IGNORECASE)
 # 单曲时长上限（秒）：超过视为长合集，不进单曲池
 MAX_SINGLE_DURATION_S = 600
+# 中英双语标记：wekiz 双语单曲标题固定带「English & Chinese」
+# （catalog 实测 13 首全是这个写法），另兼容双语/bilingual/Eng Chi 等。
+_BILINGUAL_RE = re.compile(
+    r"双语|bilingual|english\s*[-+/&]\s*chinese|chinese\s*[-+/&]\s*english|"
+    r"english\s+and\s+chinese|chinese\s+and\s+english|"
+    r"\beng\s*[-+/]?\s*chi\b|\ben\s*[-+/]\s*zh\b|\bzh\s*[-+/]\s*en\b|中英|英中",
+    re.IGNORECASE)
+
+
+def is_bilingual_text(title: str = "", description: str = "") -> bool:
+    return bool(_BILINGUAL_RE.search(title or "")
+                or _BILINGUAL_RE.search(description or ""))
 
 
 @dataclass
@@ -452,10 +465,8 @@ def classify_with_reason(
             return None, "中文", "语言元数据与分类冲突已排除"
         if cat_lang == "中文" and hints == {"en"}:
             return None, "英文", "语言元数据与分类冲突已排除"
-    if category_hint in ALLOWED_CATEGORIES:
-        return category_hint, LANG_OF_CATEGORY[category_hint], ""
-    if category_hint:  # 明确标了其他类别（合集等）
-        return None, "", ""
+    if category_hint and category_hint not in ALLOWED_CATEGORIES:
+        return None, "", ""  # 明确标了其他类别（合集等）
     if _COMPILATION_RE.search(title):
         return None, "", ""
     if duration is not None and duration > MAX_SINGLE_DURATION_S:
@@ -463,8 +474,13 @@ def classify_with_reason(
     lowered = title.lower()
     cjk = len(_CJK_RE.findall(title))
     latin = len(_LATIN_RE.findall(title))
-    if "双语" in title or "bilingual" in lowered or hints == {"zh", "en"}:
+    # 中英双语：标题/简介带 English & Chinese、双语、Eng Chi 等标记
+    # 即判双语，优先于 catalog 的英文/中文单曲提示（wekiz 双语单曲
+    # 标题全英文，不认标记就会误归纯英文）。
+    if is_bilingual_text(title, description) or hints == {"zh", "en"}:
         return "EN+ZH bilingual single", "英文", ""
+    if category_hint in ALLOWED_CATEGORIES:
+        return category_hint, LANG_OF_CATEGORY[category_hint], ""
     if "中文版" in title or "国语" in title or "中文儿歌" in title:
         if hints == {"en"}:
             return None, "英文", "语言元数据与标题冲突已排除"
@@ -740,15 +756,23 @@ def sync_monitor_pool(state, db_path: Optional[str] = None) -> dict:
         for row in state.get_pool_items():
             excluded = detect_language_exclusion(
                 row.get("title") or "", row.get("description") or "")
-            if not excluded:
-                continue
-            label, reason = excluded
-            if not row.get("category") and row.get("language") == label \
-                    and row.get("exclusion_reason") == reason:
-                continue
-            fixes.append({**row, "category": "", "language": label,
-                          "exclusion_reason": reason,
-                          "force_classification": True})
+            if excluded:
+                label, reason = excluded
+                if not row.get("category") and row.get("language") == label \
+                        and row.get("exclusion_reason") == reason:
+                    continue
+                fixes.append({**row, "category": "", "language": label,
+                              "exclusion_reason": reason,
+                              "force_classification": True})
+            elif row.get("category") in ("English single", "Chinese single", "") \
+                    and is_bilingual_text(row.get("title") or "",
+                                          row.get("description") or "") \
+                    and not _COMPILATION_RE.search(row.get("title") or "") \
+                    and float(row.get("duration") or 0) <= MAX_SINGLE_DURATION_S:
+                # 存量误归纯英文/中文的中英双语单曲改类（集语言仍归英文集）
+                fixes.append({**row, "category": "EN+ZH bilingual single",
+                              "language": "英文", "exclusion_reason": "",
+                              "force_classification": True})
         if fixes:
             state.upsert_pool_items(fixes)
             totals["corrected_stock"] += len(fixes)

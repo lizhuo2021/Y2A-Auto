@@ -67,6 +67,8 @@
     return data;
   }
 
+  const langLabel = (item) => item.language_label
+    || (item.category === 'EN+ZH bilingual single' ? '中英双语' : item.language);
   function planLanguage() {
     return plan.length ? plan[0].language : '';
   }
@@ -125,7 +127,7 @@
         <span class="text-muted comp-plan-index">${idx + 1}.</span>
         <span class="comp-main-text">
           <span class="comp-title" title="${esc(item.title)}">${esc(item.title)}</span>
-          <span class="comp-meta">${esc(item.channel || '')} · ${esc(item.language || '')} · ${fmtDur(item.duration || 0)}${esc(trimLabel(item))}</span>
+          <span class="comp-meta">${esc(item.channel || '')} · ${esc(langLabel(item) || '')} · ${fmtDur(item.duration || 0)}${esc(trimLabel(item))}</span>
         </span>${ytLink(item)}`;
       const trimBtn = document.createElement('button');
       trimBtn.className = 'btn btn-sm btn-outline-secondary comp-trim-btn'
@@ -307,7 +309,7 @@
           ${!selectable && !checked ? 'disabled' : ''} aria-label="加入本集"></span>
         <span class="comp-main-text">
           <span class="comp-title" title="${esc(item.title)}">${esc(item.title)}</span>
-          <span class="comp-meta">${esc(item.channel || '')} · ${esc(item.language || '未分类')} · ${fmtDur(item.duration || 0)}${note}</span>
+          <span class="comp-meta">${esc(item.channel || '')} · ${esc(langLabel(item) || '未分类')} · ${fmtDur(item.duration || 0)}${note}</span>
         </span><span class="comp-badge-slot">${cc}</span><span class="comp-verify-slot"></span>${ytLink(item)}`;
       if (item.cc_by === null || item.cc_by === undefined) {
         const vb = document.createElement('button');
@@ -814,31 +816,42 @@
       showToast(`已自动选第${data.episode}集（${data.language}），可拖放调整后保存`, 'success');
     } catch (e) { showToast(e.message); }
   };
+  async function savePlan({ silent = false } = {}) {
+    const data = await api('/compilation/api/plan', {
+      method: 'POST',
+      body: JSON.stringify({
+        episode: episodeNo,
+        video_ids: plan.map((i) => i.video_id),
+        trims: Object.fromEntries(plan.map((i) => [i.video_id, {
+          trim_start: i.trim_start ?? null,
+          trim_end: i.trim_end ?? null,
+        }])),
+      }),
+    });
+    episodeNo = data.episode;
+    if (!silent) showToast(`第${data.episode}集计划已保存：${data.title}`, 'success');
+    return data;
+  }
   $('savePlanBtn').onclick = async () => {
-    try {
-      const data = await api('/compilation/api/plan', {
-        method: 'POST',
-        body: JSON.stringify({
-          episode: episodeNo,
-          video_ids: plan.map((i) => i.video_id),
-          trims: Object.fromEntries(plan.map((i) => [i.video_id, {
-            trim_start: i.trim_start ?? null,
-            trim_end: i.trim_end ?? null,
-          }])),
-        }),
-      });
-      episodeNo = data.episode;
-      showToast(`第${data.episode}集计划已保存：${data.title}`, 'success');
-      loadEpisodes();
-    } catch (e) { showToast(e.message); }
+    try { await savePlan(); loadEpisodes(); } catch (e) { showToast(e.message); }
   };
   $('buildBtn').onclick = async () => {
+    const btn = $('buildBtn');
+    if (btn.disabled) return;
+    btn.disabled = true;
     try {
-      await $('savePlanBtn').onclick();
-      await api(`/compilation/api/episodes/${episodeNo}/build`, { method: 'POST', body: '{}' });
-      showToast(`第${episodeNo}集开始合成，状态自动刷新`, 'success');
+      await savePlan({ silent: true });
+      const epNo = episodeNo;
+      await api(`/compilation/api/episodes/${epNo}/build`, { method: 'POST', body: '{}' });
+      // 合成任务已开：清空本集编排，避免误以为还没合成/重复点
+      plan = [];
+      episodeNo = null;
+      renderPlan();
+      showToast(`第${epNo}集开始合成，编排已清空，状态在往集列表自动刷新`, 'success');
       loadEpisodes();
+      loadPool();
     } catch (e) { showToast(e.message); }
+    finally { btn.disabled = false; }
   };
   $('copyPostingInfoBtn').onclick = async () => {
     await navigator.clipboard.writeText($('postingInfoText').textContent);
