@@ -11,10 +11,10 @@ from typing import Iterable, Optional
 
 from .catalog import LANG_OF_CATEGORY, PoolItem
 
-# 现脚本目标：约 40 分钟一期（38~43 分钟窗口）
-TARGET_S = 40 * 60
-MIN_S = 38 * 60
-MAX_S = 43 * 60
+# zhuo 2026-12-20 定：每期约 30 分钟（15 首左右），28~33 分钟窗口
+TARGET_S = 30 * 60
+MIN_S = 28 * 60
+MAX_S = 33 * 60
 
 
 class MixedLanguageError(ValueError):

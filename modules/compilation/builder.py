@@ -1,26 +1,60 @@
 # -*- coding: utf-8 -*-
-"""合成管线接口骨架（阶段2 实现）。
+"""合成管线（阶段2）：下载单曲 -> ffmpeg 合并 -> 成品五件套 -> 显式投稿。
 
-阶段2 将在这里接：youtube_handler 下载、ffmpeg_manager 合并剪辑、
-subtitle_* 英文期中文字幕、bilibili_uploader 投稿。
-阶段1 不假装实现，调用直接抛 NotImplementedError。
+复用现有能力，不重复造：
+- 下载：modules.youtube_handler.download_video_data（容器内 yt-dlp/cookies/代理沿用 config）
+- ffmpeg 路径：modules.ffmpeg_manager.get_ffmpeg_path
+- 投稿：modules.bilibili_uploader.BilibiliUploader（转载、source 非空）
+- CC BY 核验 fetcher：容器内直接调 yt-dlp（旧脚本是 docker exec 自调用，这里去掉那层）
+
+英文期中文字幕：subtitle_* 链路依赖任务级配置（翻译模型/质检/样式），
+本阶段做可插拔接口 SubtitleProcessor + 英文字幕偏移合并工具；
+未注入处理器时英文期照常合成但在结果里标 subtitle_status='pending'，
+不假装已有中文字幕（标题仍按规范带「中文字幕」，投稿前须确认）。
+
+投稿必须显式调用 publish_episode，build_episode 永不投稿。
 """
 
 from __future__ import annotations
 
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Callable, Optional, Protocol
+
+from .catalog import LANG_OF_CATEGORY
+from .metadata import build_metadata, build_stem, posting_info_text
+from .planner import validate_plan_language
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_OUTPUT_ROOT = os.path.expanduser("~/Downloads/儿歌视频自媒体")
+
+
+class BuildError(RuntimeError):
+    pass
 
 
 @dataclass
 class BuildRequest:
     episode_no: int
     language: str
-    video_ids: list[str]
-    output_root: str = ""  # 默认 ~/Downloads/儿歌视频自媒体
+    items: list[dict] = field(default_factory=list)  # 每项: video_id/name|title/duration/category
+    video_ids: list[str] = field(default_factory=list)  # 兼容阶段1：无 items 时按此构造
+    output_root: str = ""  # 空=默认 ~/Downloads/儿歌视频自媒体（或环境变量 COMPILATION_OUTPUT_ROOT）
+    work_dir: str = ""  # 中间文件目录，空=成品目录旁 .work-epNN
     author: str = "wekiz song"
     brand: str = "wekiz"
     extra: dict = field(default_factory=dict)
+
+    def normalized_items(self) -> list[dict]:
+        if self.items:
+            return [dict(i) for i in self.items]
+        return [{"video_id": v, "name": v, "duration": 0} for v in self.video_ids]
 
 
 @dataclass
@@ -33,12 +67,320 @@ class BuildResult:
     metadata_path: str
     posting_info_path: str
     total_duration: float
+    subtitle_status: str = "not_needed"  # not_needed / pending / done
     bvid: Optional[str] = None
 
 
-def build_episode(request: BuildRequest) -> BuildResult:
-    raise NotImplementedError("阶段2 实现：下载/ffmpeg 合并/字幕/成品五件套")
+class SubtitleProcessor(Protocol):
+    """英文期中文字幕处理器：输入编排与各单曲下载结果，返回合并后中文字幕 srt 路径或 None。"""
+
+    def __call__(self, items: list[dict], downloads: list[dict], work_dir: str) -> Optional[str]:
+        ...
 
 
-def publish_episode(episode_no: int) -> str:
-    raise NotImplementedError("阶段2 实现：经 manual_review 后调 bilibili_uploader 投稿")
+@dataclass
+class BuildDeps:
+    """可注入依赖，便于单测用假下载/假合并。None=用真实实现。"""
+
+    downloader: Optional[Callable[[dict], dict]] = None  # item -> {video_path, subtitles_paths, duration?}
+    merger: Optional[Callable[[list[str], str], None]] = None  # (输入路径列表, 输出mp4)
+    prober: Optional[Callable[[str], float]] = None  # 路径 -> 时长秒
+    cover_maker: Optional[Callable[[str, str, str], None]] = None  # (视频, 横版路径, 竖版路径)
+    subtitle_processor: Optional[SubtitleProcessor] = None
+
+
+# ---------------------------------------------------------------- 真实实现
+
+def _load_config() -> dict:
+    try:
+        from ..config_manager import load_config
+
+        return load_config() or {}
+    except Exception:
+        return {}
+
+
+def default_downloader(item: dict) -> dict:
+    """复用 youtube_handler 下载单曲（cookies/代理/画质沿用 config）。"""
+    from ..youtube_handler import download_video_data
+
+    vid = item["video_id"]
+    config = _load_config()
+    ok, result = download_video_data(
+        f"https://www.youtube.com/watch?v={vid}",
+        task_id=f"compilation-{vid}",
+        cookies_file_path=config.get("YOUTUBE_COOKIES_PATH") or None,
+    )
+    if not ok or not isinstance(result, dict) or not result.get("video_path"):
+        raise BuildError(f"下载失败 {vid}: {result}")
+    return result
+
+
+def _ffmpeg() -> str:
+    from ..ffmpeg_manager import get_ffmpeg_path
+
+    path = get_ffmpeg_path() or shutil.which("ffmpeg")
+    if not path:
+        raise BuildError("找不到 ffmpeg")
+    return path
+
+
+def probe_duration(path: str) -> float:
+    from ..ffmpeg_manager import get_ffprobe_path
+
+    ffprobe = get_ffprobe_path() or shutil.which("ffprobe")
+    if not ffprobe:
+        return 0.0
+    res = subprocess.run(
+        [ffprobe, "-v", "error", "-show_entries", "format=duration",
+         "-of", "default=noprint_wrappers=1:nokey=1", path],
+        capture_output=True, text=True, timeout=60,
+    )
+    try:
+        return float((res.stdout or "").strip())
+    except ValueError:
+        return 0.0
+
+
+def merge_videos(inputs: list[str], output: str, subtitle_srt: Optional[str] = None) -> None:
+    """ffmpeg 合并：统一 1920x1080（16:9 不变形，黑边填充）、30fps、H.264/AAC，顺序=输入顺序。"""
+    ffmpeg = _ffmpeg()
+    cmd = [ffmpeg, "-y"]
+    for p in inputs:
+        cmd += ["-i", p]
+    n = len(inputs)
+    parts = []
+    for i in range(n):
+        parts.append(
+            f"[{i}:v]scale=1920:1080:force_original_aspect_ratio=decrease,"
+            f"pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=30,setsar=1[v{i}];"
+            f"[{i}:a]aresample=48000[a{i}]"
+        )
+    concat_in = "".join(f"[v{i}][a{i}]" for i in range(n))
+    graph = ";".join(parts) + f";{concat_in}concat=n={n}:v=1:a=1[vout][aout]"
+    if subtitle_srt:
+        esc = subtitle_srt.replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+        graph += f";[vout]subtitles='{esc}'[vsub]"
+        vmap = "[vsub]"
+    else:
+        vmap = "[vout]"
+    cmd += ["-filter_complex", graph, "-map", vmap, "-map", "[aout]",
+            "-c:v", "libx264", "-preset", "medium", "-crf", "20",
+            "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", output]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=7200)
+    if res.returncode != 0 or not os.path.exists(output):
+        raise BuildError(f"ffmpeg 合并失败: {(res.stderr or '')[-800:]}")
+
+
+def make_placeholder_covers(video_path: str, cover_path: str, cover_vertical_path: str) -> None:
+    """抽帧兜底封面（横 4:3 / 竖 3:4 直接裁切生成，不拉伸）。
+    正式 AI 模板封面由 Agent 生成后替换，见规范第4节。"""
+    ffmpeg = _ffmpeg()
+    seek = min(5.0, max(0.0, probe_duration(video_path) / 2))
+    for out, w, h in ((cover_path, 1600, 1200), (cover_vertical_path, 1200, 1600)):
+        res = subprocess.run(
+            [ffmpeg, "-y", "-ss", str(seek), "-i", video_path, "-frames:v", "1",
+             "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",
+             "-q:v", "2", out],
+            capture_output=True, text=True, timeout=120,
+        )
+        if res.returncode != 0 or not os.path.exists(out):
+            raise BuildError(f"封面生成失败 {out}: {(res.stderr or '')[-400:]}")
+
+
+def make_license_fetcher() -> Callable[[str], dict]:
+    """CC BY 核验 fetcher：容器内直接调 yt-dlp（cookies/代理沿用 config），
+    供 catalog.verify_license 注入。网络失败抛异常（不缓存、不跳过）。"""
+    def fetch(video_id: str) -> dict:
+        from ..youtube_handler import _find_yt_dlp_command, build_proxy_url
+
+        config = _load_config()
+        cmd = list(_find_yt_dlp_command(logger))
+        proxy = build_proxy_url(config)
+        if proxy:
+            cmd += ["--proxy", proxy]
+        cookies = config.get("YOUTUBE_COOKIES_PATH")
+        if cookies and os.path.exists(cookies):
+            cmd += ["--cookies", cookies]
+        cmd += ["--skip-download", "--no-warnings",
+                "--print", "%(license)s\t%(channel)s\t%(upload_date)s\t%(duration)s",
+                f"https://www.youtube.com/watch?v={video_id}"]
+        last_err = ""
+        for _ in range(3):
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            out = (res.stdout or "").strip().splitlines()
+            if res.returncode == 0 and out:
+                parts = out[-1].split("\t") + ["", "", "", ""]
+                return {"license": parts[0].strip(), "channel": parts[1].strip(),
+                        "upload_date": parts[2].strip()}
+            last_err = (res.stderr or res.stdout or "").strip()[-500:]
+        raise BuildError(f"无法核实 {video_id} 的授权（网络/yt-dlp 失败）: {last_err}")
+
+    return fetch
+
+
+# ---------------------------------------------------------------- 字幕工具
+
+_SRT_TIME_RE = re.compile(r"(\d+):(\d+):(\d+),(\d+)\s*-->\s*(\d+):(\d+):(\d+),(\d+)")
+
+
+def _srt_ts(h, m, s, ms) -> float:
+    return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000
+
+
+def _fmt_srt_ts(t: float) -> str:
+    ms = int(round(t * 1000))
+    h, ms = divmod(ms, 3600000)
+    m, ms = divmod(ms, 60000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def merge_srt_with_offsets(parts: list[tuple[str, float]]) -> str:
+    """把多首单曲 srt 按各自在合集中的起始偏移合并成一份 srt 文本。"""
+    blocks: list[tuple[float, str]] = []
+    for path, offset in parts:
+        if not path or not os.path.exists(path):
+            continue
+        text = open(path, encoding="utf-8", errors="replace").read()
+        for block in re.split(r"\n\s*\n", text.strip()):
+            lines = [l for l in block.splitlines() if l.strip()]
+            if len(lines) < 2:
+                continue
+            m = next(( _SRT_TIME_RE.search(l) for l in lines if "-->" in l), None)
+            if not m:
+                continue
+            start = _srt_ts(*m.groups()[:4]) + offset
+            end = _srt_ts(*m.groups()[4:]) + offset
+            body = "\n".join(l for l in lines if "-->" not in l and not l.strip().isdigit())
+            if body.strip():
+                blocks.append((start, f"{_fmt_srt_ts(start)} --> {_fmt_srt_ts(end)}\n{body}"))
+    blocks.sort(key=lambda b: b[0])
+    return "\n\n".join(f"{i+1}\n{b}" for i, (_, b) in enumerate(blocks)) + "\n"
+
+
+# ---------------------------------------------------------------- 主流程
+
+def _output_root(request: BuildRequest) -> str:
+    return (request.output_root
+            or os.environ.get("COMPILATION_OUTPUT_ROOT")
+            or DEFAULT_OUTPUT_ROOT)
+
+
+def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> BuildResult:
+    """合成一期，产出成品五件套。永不投稿。"""
+    deps = deps or BuildDeps()
+    items = request.normalized_items()
+    if not items:
+        raise BuildError("空编排：没有歌曲")
+
+    # 语言不混排校验（有 category 时按 category 定语言）
+    class _I:
+        def __init__(self, d):
+            self.language = LANG_OF_CATEGORY.get(d.get("category"), request.language)
+    language = validate_plan_language([_I(i) for i in items])
+    if language != request.language:
+        raise BuildError(f"期语言不一致：编排为{language}，请求为{request.language}")
+
+    downloader = deps.downloader or default_downloader
+    prober = deps.prober or probe_duration
+
+    downloads = []
+    for item in items:
+        dl = downloader(item)
+        if not dl.get("video_path") or not os.path.exists(dl["video_path"]):
+            raise BuildError(f"下载产物不存在 {item.get('video_id')}: {dl}")
+        downloads.append(dl)
+        # 章节时长以实际文件为准（探测不到才用编排时长）
+        actual = prober(dl["video_path"]) or float(item.get("duration") or 0)
+        item["duration"] = actual
+        item.setdefault("name", item.get("title") or item.get("video_id", ""))
+
+    total = sum(float(i["duration"]) for i in items)
+    stem = build_stem(language, total, request.episode_no, request.brand)
+    output_dir = os.path.join(_output_root(request), stem)
+    os.makedirs(output_dir, exist_ok=True)
+    work_dir = request.work_dir or os.path.join(output_dir, ".work")
+    os.makedirs(work_dir, exist_ok=True)
+
+    # 英文期中文字幕（可插拔；未注入则 pending，不假装完成）
+    subtitle_srt = None
+    subtitle_status = "not_needed"
+    if language == "英文":
+        subtitle_status = "pending"
+        if deps.subtitle_processor is not None:
+            subtitle_srt = deps.subtitle_processor(items, downloads, work_dir)
+            if subtitle_srt and os.path.exists(subtitle_srt):
+                subtitle_status = "done"
+            else:
+                subtitle_srt = None
+
+    video_path = os.path.join(output_dir, f"{stem}.mp4")
+    inputs = [d["video_path"] for d in downloads]
+    if deps.merger is not None:
+        deps.merger(inputs, video_path)
+    else:
+        merge_videos(inputs, video_path, subtitle_srt=subtitle_srt)
+    if not os.path.exists(video_path):
+        raise BuildError(f"合成产物不存在: {video_path}")
+
+    cover_path = os.path.join(output_dir, f"{stem}-横版封面.jpg")
+    cover_vertical_path = os.path.join(output_dir, f"{stem}-竖版封面.jpg")
+    (deps.cover_maker or make_placeholder_covers)(video_path, cover_path, cover_vertical_path)
+
+    meta = build_metadata(
+        episode_no=request.episode_no, language=language, items=items,
+        author=request.author, brand=request.brand,
+        video_path=video_path, cover_path=cover_path,
+        cover_vertical_path=cover_vertical_path, total_seconds=total,
+    )
+    meta["subtitle_status"] = subtitle_status
+    metadata_path = os.path.join(output_dir, f"{stem}-metadata.json")
+    with open(metadata_path, "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=2)
+    posting_info_path = os.path.join(output_dir, f"{stem}-投稿信息.txt")
+    with open(posting_info_path, "w", encoding="utf-8") as f:
+        f.write(posting_info_text(meta))
+
+    return BuildResult(
+        episode_no=request.episode_no, output_dir=output_dir,
+        video_path=video_path, cover_path=cover_path,
+        cover_vertical_path=cover_vertical_path, metadata_path=metadata_path,
+        posting_info_path=posting_info_path, total_duration=total,
+        subtitle_status=subtitle_status,
+    )
+
+
+def publish_episode(metadata_path: str, *, uploader=None, cookie_file: str = "") -> str:
+    """显式投稿：读成品 metadata.json，调 BilibiliUploader，返回 BV 号。
+
+    bilibili_uploader.upload_video 的 youtube_url 参数即转载 source；
+    合集传纯文本来源（如「wekiz song（CC BY授权）」），非空校验在 metadata 层已做。
+    """
+    with open(metadata_path, encoding="utf-8") as f:
+        meta = json.load(f)
+    if not (meta.get("source") or "").strip():
+        raise BuildError("转载来源为空，拒绝投稿（B站报 21021）")
+    if meta.get("language") == "英文" and meta.get("subtitle_status") == "pending":
+        raise BuildError("英文期中文字幕未完成（subtitle_status=pending），拒绝投稿")
+    if uploader is None:
+        from ..bilibili_uploader import BilibiliUploader
+
+        config = _load_config()
+        cookie_file = cookie_file or config.get("BILIBILI_COOKIES_PATH") or "cookies/bili_cookies.json"
+        uploader = BilibiliUploader(cookie_file)
+    ok, result = uploader.upload_video(
+        video_file_path=meta["video_path"],
+        cover_file_path=meta["cover_path"],
+        title=meta["title"],
+        description=meta["description"],
+        tags=meta["tags"],
+        partition_id=meta["partition_id"],
+        youtube_url=meta["source"],
+        task_id=f"compilation-ep{meta.get('episode')}",
+    )
+    if not ok:
+        raise BuildError(f"投稿失败: {result}")
+    if isinstance(result, dict):
+        return result.get("bvid") or result.get("aid") or ""
+    return str(result or "")

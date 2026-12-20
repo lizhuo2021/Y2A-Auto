@@ -67,10 +67,10 @@ class PlannerTests(unittest.TestCase):
         est = estimate_remaining(pool, used_ids={"zh0"})
         self.assertEqual(est["by_language"]["中文"]["videos"], 7)
         self.assertEqual(est["by_language"]["英文"]["videos"], 4)
-        # 中文 7*10min -> 2 期；英文 4*10min -> 1 期
-        self.assertEqual(est["by_language"]["中文"]["estimated_episodes"], 2)
-        self.assertEqual(est["by_language"]["英文"]["estimated_episodes"], 1)
-        self.assertEqual(est["estimated_remaining_episodes"], 3)
+        # 30分钟窗口：中文 7*10min -> 3 期（3+3+1）；英文 4*10min -> 2 期（3+1）
+        self.assertEqual(est["by_language"]["中文"]["estimated_episodes"], 3)
+        self.assertEqual(est["by_language"]["英文"]["estimated_episodes"], 2)
+        self.assertEqual(est["estimated_remaining_episodes"], 5)
 
     def test_next_episode_number(self):
         self.assertEqual(next_episode_number([]), 1)

@@ -15,11 +15,14 @@ services:
       - ./logs:/app/logs
       - ./cookies:/app/cookies
       - ./temp:/app/temp
+      # 合集成品目录（modules/compilation，默认 ~/Downloads/儿歌视频自媒体）
+      - ${COMPILATION_OUTPUT_DIR:-${HOME}/Downloads/儿歌视频自媒体}:/app/compilation-output
 
     # 环境变量配置
     environment:
       - TZ=Asia/Shanghai
       - PYTHONIOENCODING=utf-8
+      - COMPILATION_OUTPUT_ROOT=/app/compilation-output
 
     # ========================================
     # GPU 硬件编码加速配置（可选）
