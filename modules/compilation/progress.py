@@ -14,6 +14,10 @@ import re
 from datetime import datetime
 from typing import Optional
 
+from ..download_progress import format_bytes, parse_ytdlp_progress_line
+
+__all__ = ["format_bytes", "parse_ytdlp_progress_line"]
+
 # 超过该秒数无进度更新，页面提示可能卡住（下载/ffmpeg/逐首翻译正常都会
 # 持续上报；单首字幕翻译 API 慢也很少超过 5 分钟）
 STALL_THRESHOLD_S = 300
@@ -89,6 +93,52 @@ class DownloadStreamMapper:
         local = self._stream * 50 + raw / 2
         self.percent = max(self.percent, min(99.0, local))
         return self.percent
+
+
+_STREAM_LABELS = ("视频流", "音频流")
+
+
+class DownloadProgressTracker:
+    """单首下载进度：多流映射 + 已下载/总大小文案。
+
+    feed(info) -> (单首百分比 0-99, 大小文案)。info 为 yt-dlp 进度
+    dict（downloaded_bytes/total_bytes[_estimate]/percent），兼容旧的
+    纯百分比 float。视频流/音频流分别标注，如
+    「视频流 12.3MB/45.6MB (27%)」；总大小只有估算时加 ~ 前缀，
+    完全未知时只报已下载量。已下载量同流内只增不减（重试不倒退）。
+    """
+
+    def __init__(self):
+        self._mapper = DownloadStreamMapper()
+        self._stream_downloaded: dict[int, int] = {}
+
+    def feed(self, info) -> tuple[float, str]:
+        if not isinstance(info, dict):
+            return self._mapper.feed(info), ""
+        percent = info.get("percent")
+        downloaded = info.get("downloaded_bytes")
+        total = info.get("total_bytes") or info.get("total_bytes_estimate")
+        estimated = not info.get("total_bytes") and bool(
+            info.get("total_bytes_estimate"))
+        if percent is None and downloaded is not None and total:
+            percent = downloaded / total * 100
+        song_percent = self._mapper.feed(percent or 0)
+        if downloaded is None:
+            return song_percent, ""
+        stream = self._mapper._stream
+        downloaded = max(int(downloaded),
+                         self._stream_downloaded.get(stream, 0))
+        self._stream_downloaded[stream] = downloaded
+        label = (_STREAM_LABELS[stream] if stream < len(_STREAM_LABELS)
+                 else f"流{stream + 1}")
+        if total:
+            stream_percent = clamp_percent(downloaded / total * 100)
+            suffix = (f"{label} {format_bytes(downloaded)}/"
+                      f"{'~' if estimated else ''}{format_bytes(total)} "
+                      f"({stream_percent:.0f}%)")
+        else:
+            suffix = f"{label} 已下载 {format_bytes(downloaded)}"
+        return song_percent, suffix
 
 
 def parse_progress_json(raw) -> dict:

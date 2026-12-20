@@ -35,8 +35,8 @@ from .catalog import LANG_OF_CATEGORY, detect_language_exclusion
 from .metadata import (build_metadata, build_stem, initial_subtitle_status,
                        posting_info_text, zh_subtitles_enabled)
 from .planner import validate_plan_language
-from .progress import (DownloadStreamMapper, FfmpegProgressParser,
-                       MonotonicProgress, clamp_percent)
+from .progress import (DownloadProgressTracker, FfmpegProgressParser,
+                       MonotonicProgress, clamp_percent, format_bytes)
 
 logger = logging.getLogger(__name__)
 
@@ -259,7 +259,8 @@ def find_reusable_download(video_id: str, expected_duration: float = 0,
         subs = sorted(glob.glob(os.path.join(os.path.dirname(path), "*.srt")))
         logger.info("复用已下载 %s: %s (%.1fs)", video_id, path, duration)
         return {"video_path": path, "subtitles_paths": subs,
-                "duration": duration, "reused": True}
+                "duration": duration, "reused": True,
+                "file_size": os.path.getsize(path)}
     return None
 
 
@@ -324,14 +325,17 @@ def default_downloader(item: dict, progress_callback=None) -> dict:
     """复用 youtube_handler 下载单曲（cookies/代理/画质沿用 config）。
 
     先查本地已下载（合集缓存/单曲任务），完整则直接复用不重下；
-    progress_callback(percent 0-100) 来自 yt-dlp [download] 百分比。
+    progress_callback(info dict) 透传 yt-dlp 进度（percent +
+    downloaded_bytes/total_bytes[_estimate]），供页面显示大小。
     """
     vid = item["video_id"]
     reused = find_reusable_download(
         vid, expected_duration=float(item.get("duration") or 0))
     if reused:
         if progress_callback:
-            progress_callback(100)
+            size = reused.get("file_size") or 0
+            progress_callback({"percent": 100, "downloaded_bytes": size,
+                               "total_bytes": size, "reused": True})
         return reused
     from ..youtube_handler import download_video_data
 
@@ -340,8 +344,7 @@ def default_downloader(item: dict, progress_callback=None) -> dict:
         f"https://www.youtube.com/watch?v={vid}",
         task_id=f"compilation-{vid}",
         cookies_file_path=config.get("YOUTUBE_COOKIES_PATH") or None,
-        progress_callback=(lambda info: progress_callback(
-            info.get("percent") or 0)) if progress_callback else None,
+        progress_callback=progress_callback,
     )
     if not ok or not isinstance(result, dict) or not result.get("video_path"):
         raise BuildError(f"下载失败 {vid}: {result}")
@@ -573,14 +576,16 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
         _report(cb, "download",
                 _stage_percent(language, "download", idx / n * 100, zh_subtitles), detail)
 
-        mapper = DownloadStreamMapper()
+        tracker = DownloadProgressTracker()
 
-        def _dl_progress(percent, idx=idx, detail=detail, mapper=mapper):
-            # yt-dlp 视频流/音频流各 0-100，映射成单首 0-100 不重置
+        def _dl_progress(info, idx=idx, detail=detail, tracker=tracker):
+            # yt-dlp 视频流/音频流各 0-100，映射成单首 0-100 不重置；
+            # 详情带已下载/总大小，如「下载第1/12首 歌名 视频流 12.3MB/45.6MB (27%)」
+            song_percent, size_text = tracker.feed(info)
             _report(cb, "download", _stage_percent(
-                language, "download", (idx + mapper.feed(percent) / 100) / n * 100,
+                language, "download", (idx + song_percent / 100) / n * 100,
                 zh_subtitles),
-                detail)
+                f"{detail} {size_text}" if size_text else detail)
 
         dl = _call_with_progress(downloader, (item,), _dl_progress)
         if not dl.get("video_path") or not os.path.exists(dl["video_path"]):
@@ -590,10 +595,17 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
         actual = prober(dl["video_path"]) or float(item.get("duration") or 0)
         item["duration"] = actual
         item.setdefault("name", item.get("title") or item.get("video_id", ""))
+        try:
+            size_text = format_bytes(
+                dl.get("file_size") or os.path.getsize(dl["video_path"]))
+        except OSError:
+            size_text = ""
+        size_suffix = f"（{size_text}）" if size_text else ""
         _report(cb, "download",
                 _stage_percent(language, "download", (idx + 1) / n * 100, zh_subtitles),
-                f"复用已下载 {idx + 1}/{n} 首 {name}" if dl.get("reused")
-                else f"已下载 {idx + 1}/{n} 首")
+                f"复用已下载 {idx + 1}/{n} 首 {name}{size_suffix}"
+                if dl.get("reused")
+                else f"已下载 {idx + 1}/{n} 首 {name}{size_suffix}")
 
     total = sum(float(i["duration"]) for i in items)
     stem = build_stem(language, total, request.episode_no, request.brand)

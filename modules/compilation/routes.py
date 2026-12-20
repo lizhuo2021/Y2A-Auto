@@ -533,17 +533,18 @@ def create_compilation_blueprint(
 
     # ---------------- API：合成 / 投稿 ----------------
     def _progress_reporter(state, ep_no: int):
-        """进度回调：节流写 DB（阶段/详情变化、百分比动 ≥0.5、或 5 秒一写），
-        同步任务列表百分比。updated_at 随写更新，卡死判定以此为准。"""
+        """进度回调：节流写 DB 并同步任务列表（detail 含已下载/总大小，
+        任务列表 upload_progress 随 detail 一起显示大小）。
+        同阶段至少间隔 1 秒写一次（下载大小每 tick 都变，避免刷 DB），
+        百分比跳 ≥2 或阶段变化立即写；updated_at 随写更新，卡死判定以此为准。"""
         last = {"stage": None, "detail": None, "percent": -1.0, "at": 0.0}
         peak = [0.0]  # 同一次构建进度只增不减（阶段切换/多流重置不倒退）
 
         def report(stage, percent, detail=""):
             percent = peak[0] = max(peak[0], min(100.0, float(percent or 0)))
             now = time.monotonic()
-            if (stage == last["stage"] and detail == last["detail"]
-                    and abs(percent - last["percent"]) < 0.5
-                    and now - last["at"] < 5):
+            if (stage == last["stage"] and now - last["at"] < 1
+                    and abs(percent - last["percent"]) < 2):
                 return
             last.update(stage=stage, detail=detail, percent=percent, at=now)
             try:
