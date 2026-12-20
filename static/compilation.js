@@ -217,9 +217,17 @@
         : ` · 发现 ${a.discovered} · 未核验 ${a.unverified} · 非单曲 ${a.skipped_non_single}`
           + (a.excluded_korean ? ` · 含韩语已排除 ${a.excluded_korean}` : '')
           + (a.excluded_other_language ? ` · 其他语言已排除 ${a.excluded_other_language}` : '');
+      const d = a.diagnostics || {};
+      const diag = d.channel_mode ? `<br><small class="text-muted">诊断：模式 ${esc(d.channel_mode)}`
+        + (d.start_date ? ` · ${esc(d.start_date)} → ${esc(d.end_date || '现在')}` : '')
+        + ` · offset ${d.historical_offset ?? 0} · 每轮上限 ${d.max_results ?? '-'}`
+        + ` · 历史记录 ${d.history_total ?? 0} 条 · 最近运行发现 ${d.last_run_discovered ?? 0} 条`
+        + (d.last_run_time ? ` · 最后运行 ${esc(d.last_run_time)}` : '')
+        + (d.hint ? `<br><span class="text-warning">${esc(d.hint)}</span>` : '')
+        + '</small>' : '';
       return `<div class="d-flex justify-content-between align-items-center border-bottom py-1">
         <span><strong>${esc(a.name || '未命名监控')}</strong>
-        <small class="text-muted">${esc(ids)}</small>${extra}</span>${badge}</div>`;
+        <small class="text-muted">${esc(ids)}</small>${extra}${diag}</span>${badge}</div>`;
     }).join('');
     box.innerHTML = rows
       + (t.corrected_stock ? `<div class="text-muted py-1">存量误归已修正 ${t.corrected_stock} 首</div>` : '');

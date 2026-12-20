@@ -412,6 +412,13 @@ class CompilationState:
             return self.import_legacy_state(json.load(f))
 
 
+    def update_pool_author(self, video_id: str, channel: str, channel_id: str = "") -> None:
+        self._conn.execute(
+            "UPDATE compilation_pool SET channel=?, "
+            "channel_id=CASE WHEN ?='' THEN channel_id ELSE ? END WHERE video_id=?",
+            (channel, channel_id, channel_id, video_id))
+        self._conn.commit()
+
     def refresh_used_markers(self) -> None:
         """按占用期曲目回填 pool.used_by_episode（同步新入池的已用歌也标上）。"""
         placeholders = ",".join("?" * len(OCCUPYING_STATUSES))

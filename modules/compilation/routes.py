@@ -28,7 +28,8 @@ from .builder import (BuildDeps, BuildRequest, build_episode, make_license_fetch
                       make_placeholder_covers, publish_episode)
 from .subtitles import EnglishSubtitleProcessor
 from .catalog import (ALLOWED_CATEGORIES, build_pool,
-                      detect_language_exclusion, get_author_pool,
+                      detect_language_exclusion, get_author_pool, get_monitor_authors,
+                      normalize_author,
                       get_monitor_videos, sync_monitor_pool, verify_license)
 from .cover import COVER_SIZES, CoverSizeError, validate_cover_size
 from .metadata import build_metadata, build_title, posting_info_text, validate_metadata_edit
@@ -202,13 +203,19 @@ def create_compilation_blueprint(
             language = request.args.get("language", "").strip()
             author = request.args.get("author", "").strip()
             q = request.args.get("q", "").strip().lower()
+            monitor_authors = (report.get("authors")
+                               or get_monitor_authors(monitor_db_path))
+            for it in items:
+                it["author"] = normalize_author(
+                    it.get("channel") or "", it.get("channel_id") or "",
+                    monitor_authors)
             out = []
             for it in items:
                 if it["video_id"] in skip or it.get("cc_by") is False:
                     continue
                 if language and it.get("language") != language:
                     continue
-                if author and author not in (it.get("channel") or "") \
+                if author and author != it.get("author") \
                         and author != (it.get("channel_id") or ""):
                     continue
                 if q and q not in (it.get("title") or "").lower():
@@ -216,8 +223,10 @@ def create_compilation_blueprint(
                 it = dict(it)
                 it["used"] = it["video_id"] in used
                 out.append(it)
-            authors = sorted({i.get("channel") for i in items if i.get("channel")}
-                             | {a["name"] for a in report.get("authors", []) if a.get("name")})
+            # 下拉只列归一化后作者（存量频道全称/空 channel 已归一到监控作者名）
+            authors = sorted({i.get("author") for i in items if i.get("author")}
+                             | {a["name"] for a in monitor_authors
+                                if a.get("name") and not a.get("blacklisted")})
             return jsonify({
                 "success": True, "items": out, "authors": authors,
                 "author_pool": [a.channel_id for a in get_author_pool(monitor_db_path)],

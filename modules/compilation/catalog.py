@@ -226,12 +226,33 @@ def get_monitor_authors(db_path: Optional[str] = None) -> list[dict]:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(monitor_configs)")}
         if not cols:
             return []
-        last = "last_run_time" if "last_run_time" in cols else "'' AS last_run_time"
+        def col(name, default="''"):
+            return name if name in cols else f"{default} AS {name}"
         try:
             rows = conn.execute(
-                f"SELECT id, name, enabled, channel_ids, exclude_channel_ids, {last} "
-                "FROM monitor_configs ORDER BY created_time DESC"
+                "SELECT id, name, enabled, channel_ids, exclude_channel_ids, "
+                + ", ".join(col(c) for c in (
+                    "last_run_time", "channel_mode", "start_date", "end_date",
+                    "historical_offset", "historical_progress_date"))
+                + ", " + col("max_results", "0")
+                + " FROM monitor_configs ORDER BY created_time DESC"
             ).fetchall()
+            hist = {}
+            hcols = {r[1] for r in conn.execute("PRAGMA table_info(monitor_history)")}
+            if hcols and "config_id" in hcols:
+                for r in conn.execute(
+                        "SELECT config_id, COUNT(*) AS total, MAX(run_time) AS last_run "
+                        "FROM monitor_history GROUP BY config_id"):
+                    hist[r["config_id"]] = {"history_total": r["total"],
+                                            "last_history_run": r["last_run"] or "",
+                                            "last_run_discovered": 0}
+                if "run_time" in hcols:
+                    for cid, h in hist.items():
+                        if h["last_history_run"]:
+                            h["last_run_discovered"] = conn.execute(
+                                "SELECT COUNT(*) FROM monitor_history "
+                                "WHERE config_id=? AND run_time=?",
+                                (cid, h["last_history_run"])).fetchone()[0]
         except sqlite3.OperationalError:
             return []
     finally:
@@ -242,11 +263,30 @@ def get_monitor_authors(db_path: Optional[str] = None) -> list[dict]:
         channel_ids = [c.strip() for c in str(row["channel_ids"] or "").split(",")
                        if c.strip() and c.strip() not in excluded]
         name = row["name"] or ""
+        diag = hist.get(row["id"], {"history_total": 0,
+                                    "last_history_run": "",
+                                    "last_run_discovered": 0})
+        mode = row["channel_mode"] or "latest"
+        hint = ""
+        if mode == "historical" and not diag["last_run_discovered"]:
+            hint = ("历史模式最近运行无新发现：可能 offset 已越过候选、"
+                    "候选已全部在历史记录中去重、日期范围无视频，"
+                    "或抓取失败（看监控日志）")
         authors.append({
             "config_id": row["id"], "name": name, "channel_ids": channel_ids,
             "enabled": bool(row["enabled"]),
             "last_run_time": row["last_run_time"] or "",
             "blacklisted": is_blacklisted_channel(name),
+            "diagnostics": {
+                "channel_mode": mode,
+                "start_date": row["start_date"] or "",
+                "end_date": row["end_date"] or "",
+                "historical_offset": row["historical_offset"] or 0,
+                "historical_progress_date": row["historical_progress_date"] or "",
+                "max_results": row["max_results"] or 0,
+                "last_run_time": row["last_run_time"] or "",
+                **diag, "hint": hint,
+            },
         })
     return authors
 
@@ -254,6 +294,46 @@ def get_monitor_authors(db_path: Optional[str] = None) -> list[dict]:
 def is_blacklisted_channel(channel_name: str) -> bool:
     name = (channel_name or "").lower()
     return any(kw in name for kw in BLACKLISTED_CHANNEL_KEYWORDS)
+
+
+def _norm_author_key(name: str) -> str:
+    """作者名归一化键：小写、去空白/标点（wekiz song==wekizsong）。"""
+    return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", (name or "").lower())
+
+
+# 已知频道别名 -> 归一化键片段。catalog 存量 channel 可能是频道全称
+# （Wekiz Nursery Rhymes & Songs For Children）或空，监控作者名是
+# wekiz song，不归一化时按作者筛选会把存量全滤掉。
+_AUTHOR_ALIASES = (
+    ("wekiz", "wekiz"),
+)
+
+
+def normalize_author(channel: str = "", channel_id: str = "",
+                     authors: Optional[list] = None) -> str:
+    """把条目的 channel/channel_id 归一化为监控作者名。
+
+    优先 channel_id 精确映射监控作者；其次归一化名相等/互为子串；
+    再其次已知别名。匹配不到返回原 channel（可能为空）。
+    """
+    authors = authors or []
+    if channel_id:
+        for a in authors:
+            if channel_id in (a.get("channel_ids") or []):
+                return a.get("name") or channel
+    key = _norm_author_key(channel)
+    if key:
+        for a in authors:
+            akey = _norm_author_key(a.get("name") or "")
+            if akey and (akey == key or akey in key or key in akey):
+                return a.get("name") or channel
+        for alias, fragment in _AUTHOR_ALIASES:
+            if fragment in key:
+                for a in authors:
+                    if alias in _norm_author_key(a.get("name") or ""):
+                        return a.get("name") or channel
+                return "wekiz song" if alias == "wekiz" else channel
+    return channel or ""
 
 
 
@@ -581,6 +661,7 @@ def sync_monitor_pool(state, db_path: Optional[str] = None) -> dict:
                 continue
             seen_global.add(vid)
             channel_ids = author["channel_ids"]
+            channel = normalize_author(channel, channel_ids[0] if len(channel_ids)==1 else "", authors)
             items.append({
                 "video_id": vid, "title": v.get("video_title") or "",
                 "category": category or "",
@@ -669,6 +750,21 @@ def sync_monitor_pool(state, db_path: Optional[str] = None) -> dict:
             state.upsert_pool_items(fixes)
             totals["corrected_stock"] += len(fixes)
 
+    # 存量作者归一化：catalog 条目 channel 为空/频道全称时补监控作者名，
+    # 否则选作者筛选会把存量滤掉（不选作者时很多、选 wekiz 后消失很多）。
+    if hasattr(state, "get_pool_items") and hasattr(state, "update_pool_author"):
+        for row in state.get_pool_items():
+            # channel 为空的存量用 CC BY 核验记录里的频道名归属
+            known = row.get("channel") or (cache.get(row["video_id"]) or {}).get("channel") or ""
+            norm = normalize_author(known, row.get("channel_id") or "", authors)
+            cid = row.get("channel_id") or ""
+            if not cid:
+                for a in authors:
+                    if a.get("name") == norm and len(a.get("channel_ids") or []) == 1:
+                        cid = a["channel_ids"][0]
+            if norm and (norm != (row.get("channel") or "") or cid != (row.get("channel_id") or "")):
+                state.update_pool_author(row["video_id"], norm, cid)
+                totals["corrected_stock"] += 0  # 仅归一化，不计误归修正
     if hasattr(state, "refresh_used_markers"):
         state.refresh_used_markers()
     report = {"authors": report_authors, "totals": totals,

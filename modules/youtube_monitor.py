@@ -1069,7 +1069,7 @@ class YouTubeMonitor:
             if config.get('channel_mode') == 'historical':
                 # 获取应用偏移量前的完整筛选结果
                 original_filtered = self._filter_videos(videos, config)
-                self._update_historical_progress(config_id, original_filtered, added_count)
+                self._update_historical_progress(config_id, original_filtered, processed_count)
             
             return True, f"监控完成，处理了 {processed_count} 个新视频，添加了 {added_count} 个到任务队列{quota_note}"
             
@@ -1530,13 +1530,17 @@ class YouTubeMonitor:
             if self.youtube is None:
                 logger.error(f"频道 {channel_id} YouTube API 对象为 None")
                 return []
-            videos_request = self.youtube.videos().list(
-                part='id,snippet,statistics,contentDetails,liveStreamingDetails',
-                id=','.join(video_ids)
-            )
-            videos_response = self._execute_with_retry(videos_request, f'videos.list (channel {channel_id})')
-            
-            videos = videos_response['items']
+            # videos.list 单次最多 50 个 ID；历史模式一次可达 500 条，
+            # 不分批会整轮请求失败、历史记录一条不新增（合集候选池无新数据）。
+            videos = []
+            for i in range(0, len(video_ids), 50):
+                videos_request = self.youtube.videos().list(
+                    part='id,snippet,statistics,contentDetails,liveStreamingDetails',
+                    id=','.join(video_ids[i:i + 50])
+                )
+                videos_response = self._execute_with_retry(
+                    videos_request, f'videos.list (channel {channel_id})')
+                videos.extend(videos_response.get('items', []))
             
             # 历史搬运模式需要按时间正序排列（从最老到最新）
             channel_mode = config.get('channel_mode', 'latest')
