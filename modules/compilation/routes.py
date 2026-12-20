@@ -27,7 +27,8 @@ from flask import Blueprint, jsonify, redirect, render_template, request, send_f
 from .builder import (BuildDeps, BuildRequest, build_episode, make_license_fetcher,
                       make_placeholder_covers, publish_episode)
 from .subtitles import EnglishSubtitleProcessor
-from .catalog import build_pool, get_author_pool, get_monitor_videos, verify_license
+from .catalog import (ALLOWED_CATEGORIES, build_pool, get_author_pool,
+                      get_monitor_videos, sync_monitor_pool, verify_license)
 from .cover import COVER_SIZES, CoverSizeError, validate_cover_size
 from .metadata import build_metadata, build_title, posting_info_text, validate_metadata_edit
 from .planner import MixedLanguageError, next_episode_number, plan_episode, validate_plan_language
@@ -72,6 +73,10 @@ def _item_dict(item) -> dict:
         d["language"] = LANG_OF_CATEGORY.get(d["category"], "")
     if d.get("cc_by") is not None:
         d["cc_by"] = bool(d["cc_by"])
+    d["license_status"] = ("unverified" if d.get("cc_by") is None else
+                           "cc_by" if d["cc_by"] else "non_cc_by")
+    d["selectable"] = bool(d.get("category") in ALLOWED_CATEGORIES
+                           and d.get("cc_by") is not False)
     return d
 
 
@@ -83,6 +88,8 @@ def create_compilation_blueprint(
     build_runner: Optional[Callable] = None,
     publish_runner: Optional[Callable] = None,
     tasks_db_path: Optional[str] = None,
+    monitor_db_path: Optional[str] = None,
+    license_fetcher: Optional[Callable] = None,
     cover_restorer: Optional[Callable] = None,
     run_async: bool = True,
 ) -> Blueprint:
@@ -91,19 +98,21 @@ def create_compilation_blueprint(
     guard = login_required or _default_login_required
     make_state = state_factory or (lambda: CompilationState())
 
-    def load_pool(state) -> list[dict]:
+    def load_pool(state, sync_report: Optional[dict] = None) -> list[dict]:
         if pool_loader is not None:
             return [_item_dict(i) for i in pool_loader(state)]
-        pool = build_pool(get_monitor_videos(), skip_ids=state.permanent_skip_ids())
+        # 候选池与监控作者同步：打开/刷新即把监控历史 upsert 进池
+        report = sync_monitor_pool(state, monitor_db_path)
+        if sync_report is not None:
+            sync_report.update(report)
         cache = state.license_cache()
-        for item in pool:
-            if item.video_id in cache:
-                item.cc_by = bool(cache[item.video_id].get("cc_by"))
-        state.upsert_pool_items(pool)
-        # 合并已入库的存量池（如 catalog 导入），监控历史不全时也有歌可选
-        merged = {i.video_id: _item_dict(i) for i in pool}
+        merged = {}
         for row in state.get_pool_items():
-            merged.setdefault(row["video_id"], _item_dict(row))
+            item = _item_dict(row)
+            if item["video_id"] in cache:
+                item["cc_by"] = bool(cache[item["video_id"]].get("cc_by"))
+                item = _item_dict(item)
+            merged[item["video_id"]] = item
         return list(merged.values())
 
     def sync_single_posted(state) -> int:
@@ -175,7 +184,8 @@ def create_compilation_blueprint(
         state = make_state()
         try:
             synced = sync_single_posted(state)
-            items = load_pool(state)
+            report: dict = {}
+            items = load_pool(state, report)
             used = state.used_video_ids()
             skip = state.permanent_skip_ids()
             language = request.args.get("language", "").strip()
@@ -195,13 +205,57 @@ def create_compilation_blueprint(
                 it = dict(it)
                 it["used"] = it["video_id"] in used
                 out.append(it)
-            authors = sorted({i.get("channel") for i in items if i.get("channel")})
+            authors = sorted({i.get("channel") for i in items if i.get("channel")}
+                             | {a["name"] for a in report.get("authors", []) if a.get("name")})
             return jsonify({
                 "success": True, "items": out, "authors": authors,
-                "author_pool": [a.channel_id for a in get_author_pool()],
+                "author_pool": [a.channel_id for a in get_author_pool(monitor_db_path)],
+                "monitor_sync": report or state.last_sync_report(),
                 "next_episode": next_episode_number(state.get_episodes()),
                 "synced_single_count": synced,
             })
+        finally:
+            state.close()
+
+    @bp.route("/api/pool/sync", methods=["POST"])
+    @guard
+    def api_pool_sync():
+        """手动刷新：监控作者/历史同步进候选池，返回同步报告。"""
+        state = make_state()
+        try:
+            if pool_loader is not None:
+                return jsonify({"success": True,
+                                "monitor_sync": state.last_sync_report()})
+            report = sync_monitor_pool(state, monitor_db_path)
+            return jsonify({"success": True, "monitor_sync": report,
+                            "synced_single_count": sync_single_posted(state)})
+        finally:
+            state.close()
+
+    @bp.route("/api/pool/<video_id>/verify", methods=["POST"])
+    @guard
+    def api_pool_verify(video_id):
+        """触发单条 CC BY 核验（复用现有 fetcher）；非 CC BY 永久跳过不可选。"""
+        state = make_state()
+        try:
+            pool = {i["video_id"]: i for i in load_pool(state)}
+            item = pool.get(video_id)
+            if item is None:
+                return err("候选池里没有这首歌", 404)
+            if item.get("cc_by") is not None:
+                return jsonify({"success": True, "item": item, "cached": True})
+            fetcher = license_fetcher or make_license_fetcher()
+            cache = state.license_cache()
+            try:
+                info = verify_license(video_id, fetcher, cache,
+                                      expected_channel=item.get("channel") or None)
+            except Exception as e:  # 网络失败不缓存不跳过
+                return err(f"核验失败（未标记，可重试）: {e}")
+            state.save_license(video_id, info)
+            item = dict(item, cc_by=bool(info.get("cc_by")))
+            state.upsert_pool_items([item])
+            return jsonify({"success": True, "item": _item_dict(item),
+                            "license": info})
         finally:
             state.close()
 
@@ -263,6 +317,10 @@ def create_compilation_blueprint(
             bad = [i["video_id"] for i in items if i.get("cc_by") is False]
             if bad:
                 return err(f"以下歌曲非 CC BY，不能入期: {bad}")
+            unclassified = [i["video_id"] for i in items
+                            if i.get("category") not in ALLOWED_CATEGORIES]
+            if unclassified:
+                return err(f"以下歌曲未分类（非单曲/待确认），不能入期: {unclassified}")
             ep_no = int(data.get("episode") or next_episode_number(state.get_episodes()))
             existing = state.get_episode(ep_no)
             if existing and existing.get("status") in ("building", "published"):

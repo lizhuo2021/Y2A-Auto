@@ -16,9 +16,13 @@
         <div class="card">
             <div class="card-header d-flex justify-content-between align-items-center">
                 <span><i class="bi bi-music-note-list"></i> 候选池 <small class="text-muted" id="syncInfo"></small></span>
-                <button class="btn btn-sm btn-outline-primary" id="autoPlanBtn">按规则自动选一期</button>
+                <span>
+                  <button class="btn btn-sm btn-outline-secondary" id="syncPoolBtn">同步监控作者</button>
+                  <button class="btn btn-sm btn-outline-primary" id="autoPlanBtn">按规则自动选一期</button>
+                </span>
             </div>
             <div class="card-body">
+                <div id="monitorSyncInfo" class="small mb-3"></div>
                 <div class="row g-2 mb-3">
                     <div class="col-4">
                         <select class="form-select form-select-sm" id="filterLanguage">

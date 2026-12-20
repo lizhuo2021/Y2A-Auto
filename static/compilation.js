@@ -113,12 +113,22 @@
       row.className = 'list-group-item d-flex align-items-center gap-2';
       const checked = plan.some((i) => i.video_id === item.video_id);
       const cc = item.cc_by === true ? '<span class="badge bg-success">CC BY</span>'
+        : item.cc_by === false ? '<span class="badge bg-danger">非 CC BY</span>'
         : '<span class="badge bg-warning text-dark">未核验</span>';
+      const unclassified = !item.category;
       row.innerHTML = `<input type="checkbox" class="form-check-input" ${checked ? 'checked' : ''}
-          ${item.used && !checked ? 'disabled' : ''}>
+          ${(item.used || item.selectable === false) && !checked ? 'disabled' : ''}>
         <span class="flex-grow-1">${item.title}<br>
-        <small class="text-muted">${item.channel || ''} · ${item.language} · ${fmtDur(item.duration || 0)}
-        ${item.used ? '· 已用' : ''}</small></span>${cc}`;
+        <small class="text-muted">${item.channel || ''} · ${item.language || '未分类'} · ${fmtDur(item.duration || 0)}
+        ${item.used ? '· 已用' : ''}${unclassified ? '· 非单曲/待确认，不可选' : ''}</small></span>${cc}`;
+      if (item.cc_by === null || item.cc_by === undefined) {
+        const vb = document.createElement('button');
+        vb.type = 'button';
+        vb.className = 'btn btn-sm btn-outline-warning';
+        vb.textContent = '核验';
+        vb.onclick = (e) => { e.preventDefault(); verifyItem(item); };
+        row.appendChild(vb);
+      }
       row.querySelector('input').onchange = (e) => {
         if (e.target.checked) addToPlan(item);
         else {
@@ -130,6 +140,37 @@
     });
   }
 
+  function renderMonitorSync(report) {
+    const box = $('monitorSyncInfo');
+    if (!box) return;
+    if (!report || !report.authors) { box.innerHTML = ''; return; }
+    const rows = report.authors.map((a) => {
+      const ids = (a.channel_ids || []).join(', ') || '无频道ID';
+      let badge;
+      if (a.blacklisted) badge = `<span class="badge bg-danger">已排除：版权品牌（拦 ${a.blocked_blacklist} 首）</span>`;
+      else if (!a.enabled) badge = '<span class="badge bg-secondary">已停用</span>';
+      else badge = `<span class="badge bg-success">入池 ${a.pooled} 首</span>`;
+      const extra = a.blacklisted || !a.enabled ? ''
+        : ` · 发现 ${a.discovered} · 未核验 ${a.unverified} · 非单曲 ${a.skipped_non_single}`;
+      return `<div class="d-flex justify-content-between border-bottom py-1">
+        <span><strong>${a.name || '未命名监控'}</strong>
+        <small class="text-muted">${ids}</small>${extra}</span>${badge}</div>`;
+    }).join('');
+    box.innerHTML = `<div class="text-muted mb-1">监控作者同步 · 最近同步 ${report.last_sync_at || '-'}`
+      + ` · 入池 ${report.totals?.pooled ?? 0} · 黑名单拦截 ${report.totals?.blocked_blacklist ?? 0}</div>${rows}`;
+  }
+
+  async function verifyItem(item) {
+    try {
+      const data = await api(`/compilation/api/pool/${encodeURIComponent(item.video_id)}/verify`,
+        { method: 'POST', body: '{}' });
+      showAlert(data.item.cc_by ? `《${item.title}》CC BY 核验通过`
+        : `《${item.title}》非 CC BY，已永久跳过不可选`,
+        data.item.cc_by ? 'success' : 'warning');
+      await loadPool();
+    } catch (e) { showAlert(e.message); }
+  }
+
   async function loadPool() {
     const params = new URLSearchParams({
       language: $('filterLanguage').value,
@@ -139,6 +180,7 @@
     const data = await api(`/compilation/api/pool?${params}`);
     pool = data.items;
     $('syncInfo').textContent = `已同步单条投稿 ${data.synced_single_count ?? 0} 首（自动排除）`;
+    renderMonitorSync(data.monitor_sync);
     episodeNo = data.next_episode;
     const authorSel = $('filterAuthor');
     const current = authorSel.value;
@@ -358,6 +400,14 @@
   $('filterAuthor').onchange = loadPool;
   $('filterQuery').oninput = loadPool;
   $('clearPlanBtn').onclick = () => { plan = []; renderPlan(); renderPool(); };
+  $('syncPoolBtn').onclick = async () => {
+    try {
+      const data = await api('/compilation/api/pool/sync', { method: 'POST', body: '{}' });
+      renderMonitorSync(data.monitor_sync);
+      await loadPool();
+      showAlert('监控作者已同步到候选池', 'success');
+    } catch (e) { showAlert(e.message); }
+  };
   $('autoPlanBtn').onclick = async () => {
     try {
       const data = await api('/compilation/api/auto-plan', { method: 'POST', body: '{}' });

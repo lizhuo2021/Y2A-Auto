@@ -102,6 +102,10 @@ class CompilationState:
                 task_id TEXT DEFAULT '',
                 synced_at TEXT DEFAULT ''
             );
+            CREATE TABLE IF NOT EXISTS compilation_sync_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT DEFAULT ''
+            );
             CREATE TABLE IF NOT EXISTS compilation_permanent_skip (
                 video_id TEXT PRIMARY KEY,
                 reason TEXT DEFAULT '',
@@ -285,9 +289,12 @@ class CompilationState:
                      duration, cc_by, source)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(video_id) DO UPDATE SET
-                    channel=excluded.channel, channel_id=excluded.channel_id,
-                    title=excluded.title, category=excluded.category,
-                    language=excluded.language, duration=excluded.duration,
+                    channel=CASE WHEN excluded.channel='' THEN compilation_pool.channel ELSE excluded.channel END,
+                    channel_id=CASE WHEN excluded.channel_id='' THEN compilation_pool.channel_id ELSE excluded.channel_id END,
+                    title=CASE WHEN excluded.title='' THEN compilation_pool.title ELSE excluded.title END,
+                    category=CASE WHEN excluded.category='' THEN compilation_pool.category ELSE excluded.category END,
+                    language=CASE WHEN excluded.language='' THEN compilation_pool.language ELSE excluded.language END,
+                    duration=CASE WHEN excluded.duration=0 THEN compilation_pool.duration ELSE excluded.duration END,
                     cc_by=COALESCE(excluded.cc_by, compilation_pool.cc_by),
                     source=excluded.source
                 """,
@@ -384,3 +391,38 @@ class CompilationState:
     def import_legacy_state_file(self, path: str) -> dict:
         with open(path, encoding="utf-8") as f:
             return self.import_legacy_state(json.load(f))
+
+
+    def refresh_used_markers(self) -> None:
+        """按占用期曲目回填 pool.used_by_episode（同步新入池的已用歌也标上）。"""
+        placeholders = ",".join("?" * len(OCCUPYING_STATUSES))
+        self._conn.execute(
+            f"UPDATE compilation_pool SET used_by_episode = ("
+            f"SELECT t.episode FROM compilation_tracks t "
+            f"JOIN compilation_episodes e ON e.episode = t.episode "
+            f"WHERE t.video_id = compilation_pool.video_id "
+            f"AND e.status IN ({placeholders}) ORDER BY t.episode LIMIT 1)",
+            OCCUPYING_STATUSES)
+        self._conn.commit()
+
+    # ---- 监控同步报告 ----
+    def save_sync_report(self, report: dict) -> None:
+        self._conn.execute(
+            "INSERT INTO compilation_sync_meta VALUES ('monitor_sync', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (json.dumps(report, ensure_ascii=False),))
+        self._conn.commit()
+
+    def last_sync_report(self) -> dict:
+        try:
+            row = self._conn.execute(
+                "SELECT value FROM compilation_sync_meta WHERE key='monitor_sync'"
+            ).fetchone()
+        except Exception:
+            return {}
+        if not row:
+            return {}
+        try:
+            return json.loads(row["value"] or "{}")
+        except Exception:
+            return {}
