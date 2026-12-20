@@ -94,6 +94,9 @@ class CompilationRoutesTest(unittest.TestCase):
         js = pathlib.Path("static/compilation.js").read_text(encoding="utf-8")
         self.assertIn("youtube.com/watch?v=", js)  # 候选池/编排区 YouTube 直达
         self.assertIn("pool:", js)  # 候选池拖入编排区
+        # 状态徽标按进度阶段显示：下载阶段「下载中」，不一律「合成中」
+        self.assertIn("BUILD_STAGE_LABELS", js)
+        self.assertIn("download: '下载中'", js)
         self.assertNotIn("目标约30分钟", js)
 
     def test_pool_filter_and_hide_non_cc(self):

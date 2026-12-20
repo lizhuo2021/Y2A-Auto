@@ -414,10 +414,26 @@
     published: { label: '已投稿', cls: 'bg-success bg-opacity-10 text-success border border-success-subtle' },
     failed: { label: '合成失败', cls: 'bg-danger bg-opacity-10 text-danger border border-danger-subtle' },
   };
-  const epStatusMeta = (status) => EP_STATUS[status]
-    || { label: status || '-', cls: 'bg-secondary bg-opacity-10 text-secondary border border-secondary-subtle' };
-  const epStatusBadge = (status) => {
-    const m = epStatusMeta(status);
+  // building 是整个管线（核验→下载→合并→收尾）的总状态，徽标按
+  // 当前进度阶段显示，下载阶段就显示「下载中」，不再一律「合成中」
+  const BUILD_STAGE_LABELS = {
+    queued: '排队中', verify: '核验授权中', download: '下载中',
+    subtitle: '翻译字幕中', merge: '合成中', merge_burn: '合成中',
+    finalize: '生成封面中',
+  };
+  const epStatusMeta = (epOrStatus) => {
+    const ep = typeof epOrStatus === 'object' && epOrStatus !== null
+      ? epOrStatus : { status: epOrStatus };
+    const m = EP_STATUS[ep.status]
+      || { label: ep.status || '-', cls: 'bg-secondary bg-opacity-10 text-secondary border border-secondary-subtle' };
+    if (ep.status === 'building') {
+      const stageLabel = BUILD_STAGE_LABELS[ep.progress?.stage];
+      return { ...m, label: stageLabel || '准备中' };
+    }
+    return m;
+  };
+  const epStatusBadge = (ep) => {
+    const m = epStatusMeta(ep);
     return `<span class="comp-ep-status ${m.cls}">`
       + (m.spin ? '<span class="spinner-border" role="status" aria-hidden="true"></span>' : '')
       + `${esc(m.label)}</span>`;
@@ -428,7 +444,7 @@
     if (ep.status !== 'building' && ep.status !== 'uploading'
         && !(ep.status === 'failed' && prog.percent)) return '';
     const percent = Math.max(0, Math.min(100, Number(prog.percent) || 0));
-    const detail = prog.detail || prog.stage_label || (ep.status === 'uploading' ? '投稿上传中' : '合成中');
+    const detail = prog.detail || prog.stage_label || (ep.status === 'uploading' ? '投稿上传中' : '准备中');
     const barCls = ep.status === 'failed' ? 'bg-danger'
       : (prog.stalled ? 'bg-warning' : 'bg-primary progress-bar-striped progress-bar-animated');
     let html = `<span class="comp-progress d-block">
@@ -521,7 +537,7 @@
         }
         const detailStatus = $('detailStatus');
         if (detailStatus) {
-          detailStatus.textContent = epStatusMeta(ep.status).label
+          detailStatus.textContent = epStatusMeta(ep).label
             + (ep.bvid ? ` · ${ep.bvid}` : '');
         }
       }
@@ -533,7 +549,7 @@
         ${pending ? '<span class="comp-ep-sub"><span class="badge bg-warning text-dark">中文字幕未完成，禁止投稿</span></span>' : ''}
         ${ep.error_message ? `<span class="comp-ep-sub text-danger">${esc(ep.error_message)}</span>` : ''}
         ${progressHtml(ep)}</td>
-        <td class="comp-ep-nowrap">${epStatusBadge(ep.status)}${ep.bvid ? `<span class="comp-ep-bvid">${esc(ep.bvid)}</span>` : ''}</td>
+        <td class="comp-ep-nowrap">${epStatusBadge(ep)}${ep.bvid ? `<span class="comp-ep-bvid">${esc(ep.bvid)}</span>` : ''}</td>
         <td>${ep.output_dir ? `<img class="comp-cover-thumb" src="/compilation/api/episodes/${ep.episode}/cover/horizontal" alt="第${ep.episode}集横版封面" loading="lazy">` : coverPlaceholder}</td>`;
       const coverImg = tr.querySelector('.comp-cover-thumb');
       if (coverImg) coverImg.onerror = () => { coverImg.outerHTML = coverPlaceholder; };
@@ -662,7 +678,7 @@
       const ep = d.episode; const meta = d.metadata;
       $('episodeDetailBox').classList.remove('d-none');
       $('detailTitle').textContent = `第${epNo}集详情/编辑（${ep.language}）`;
-      $('detailStatus').textContent = epStatusMeta(ep.status).label + (ep.bvid ? ` · ${ep.bvid}` : '');
+      $('detailStatus').textContent = epStatusMeta(ep).label + (ep.bvid ? ` · ${ep.bvid}` : '');
       renderDetailProgress(ep);
       $('detailReadonlyAlert').classList.toggle('d-none', ep.status !== 'published');
       $('metaTitle').value = meta.title || '';
