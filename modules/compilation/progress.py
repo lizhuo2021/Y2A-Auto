@@ -32,6 +32,9 @@ STAGE_LABELS = {
     "finalize": "生成封面与投稿信息",
     "done": "合成完成",
     "failed": "合成失败",
+    "uploading": "投稿上传",
+    "upload_failed": "投稿失败",
+    "published": "投稿成功",
 }
 
 
@@ -155,11 +158,11 @@ def parse_progress_json(raw) -> dict:
 
 def annotate_stall(progress: dict, status: str,
                    now: Optional[datetime] = None) -> dict:
-    """给进度 dict 补 stalled/stall_seconds（仅 building 且超阈值无更新）。"""
+    """给进度 dict 补 stalled/stall_seconds（building/uploading 超阈值无更新）。"""
     progress = dict(progress or {})
     progress["stalled"] = False
     progress["stall_seconds"] = 0
-    if status != "building" or not progress.get("updated_at"):
+    if status not in ("building", "uploading") or not progress.get("updated_at"):
         return progress
     try:
         updated = datetime.fromisoformat(str(progress["updated_at"]))

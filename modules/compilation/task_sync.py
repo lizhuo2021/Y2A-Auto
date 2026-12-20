@@ -45,8 +45,9 @@ def progress_text(ep: dict) -> str:
     """任务列表 upload_progress：building 时带真实百分比与阶段详情。"""
     status = ep.get("status") or "planned"
     prog = ep.get("progress") or {}
-    if status == "building" and prog:
-        detail = prog.get("detail") or prog.get("stage_label") or "合成中"
+    if status in ("building", "uploading") and prog:
+        detail = prog.get("detail") or prog.get("stage_label") or (
+            "投稿上传中" if status == "uploading" else "合成中")
         percent = prog.get("percent")
         suffix = f" {float(percent):.0f}%" if percent is not None else ""
         return f"合集{detail}{suffix}"

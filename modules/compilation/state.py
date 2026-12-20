@@ -242,6 +242,44 @@ class CompilationState:
         )
         self._conn.commit()
 
+    def claim_for_publish(self, episode_no: int) -> bool:
+        """原子抢占投稿：仅 built -> uploading 成功一次。
+
+        这是投稿幂等的最后一道防线：即使前端重复点击、两个请求并发，
+        也只有一个请求能把状态从 built 改到 uploading 并真正调上传器；
+        uploading/published/其他状态一律抢占失败。
+        """
+        cur = self._conn.execute(
+            "UPDATE compilation_episodes SET status='uploading', "
+            "error_message='', updated_at=? "
+            "WHERE episode=? AND status='built'",
+            (_now_iso(), int(episode_no)),
+        )
+        self._conn.commit()
+        return cur.rowcount == 1
+
+    def complete_publish(self, episode_no: int, bvid: str = "") -> bool:
+        """投稿成功落 published；仅 uploading 可转，避免覆盖人工改动。"""
+        cur = self._conn.execute(
+            "UPDATE compilation_episodes SET status='published', bvid=?, "
+            "error_message='', published_at=?, updated_at=? "
+            "WHERE episode=? AND status='uploading'",
+            (bvid, _now_iso(), _now_iso(), int(episode_no)),
+        )
+        self._conn.commit()
+        return cur.rowcount == 1
+
+    def fail_publish(self, episode_no: int, message: str) -> bool:
+        """投稿失败回到 built（可重试）；仅 uploading 可转。"""
+        cur = self._conn.execute(
+            "UPDATE compilation_episodes SET status='built', "
+            "error_message=?, updated_at=? "
+            "WHERE episode=? AND status='uploading'",
+            (message, _now_iso(), int(episode_no)),
+        )
+        self._conn.commit()
+        return cur.rowcount == 1
+
     def set_progress(self, episode_no: int, stage: str, percent,
                      detail: str = "") -> dict:
         """写真实进度（stage/percent/detail/updated_at），页面轮询读取。"""
@@ -276,6 +314,35 @@ class CompilationState:
             failed = make_progress("failed", prog.get("percent") or 0, msg)
             self._conn.execute(
                 "UPDATE compilation_episodes SET status='failed', "
+                "error_message=?, progress_json=?, updated_at=? WHERE episode=?",
+                (msg, json.dumps(failed, ensure_ascii=False),
+                 failed["updated_at"], ep_no))
+            recovered.append(ep_no)
+        if recovered:
+            self._conn.commit()
+        return recovered
+
+    def recover_stale_uploading(self, active_episodes=()) -> list[int]:
+        """容器重启后 uploading 残留恢复：无活跃投稿线程的标回 built。
+
+        上传可能已在 B 站成功但响应丢失，所以错误信息明确提醒先确认
+        B 站是否已有该稿再重试，避免盲目重复投稿；不自动重试。
+        """
+        active = {int(e) for e in (active_episodes or ())}
+        rows = self._conn.execute(
+            "SELECT episode, progress_json FROM compilation_episodes "
+            "WHERE status='uploading'").fetchall()
+        recovered = []
+        for row in rows:
+            ep_no = int(row["episode"])
+            if ep_no in active:
+                continue
+            prog = parse_progress_json(row["progress_json"])
+            msg = ("投稿中断（服务重启或进程退出），请先确认 B 站是否已投稿，"
+                   "确认未投稿后再重试")
+            failed = make_progress("upload_failed", prog.get("percent") or 0, msg)
+            self._conn.execute(
+                "UPDATE compilation_episodes SET status='built', "
                 "error_message=?, progress_json=?, updated_at=? WHERE episode=?",
                 (msg, json.dumps(failed, ensure_ascii=False),
                  failed["updated_at"], ep_no))

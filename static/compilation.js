@@ -7,6 +7,10 @@
   let episodeNo = null;
   let pollTimer = null;
   let detailEpisode = null;
+  // 投稿防重入：epNo -> {phase:'confirming'|'starting'|'uploading'}
+  // 确认弹窗/请求/上传全程占位，重复点击直接忽略，确认只弹一次；
+  // 异步投稿终态（published / 回 built）由轮询检测并只提示一次。
+  const publishing = new Map();
 
   const $ = (id) => document.getElementById(id);
   const fmtDur = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
@@ -313,7 +317,7 @@
     if (ep.status !== 'building' && ep.status !== 'uploading'
         && !(ep.status === 'failed' && prog.percent)) return '';
     const percent = Math.max(0, Math.min(100, Number(prog.percent) || 0));
-    const detail = prog.detail || prog.stage_label || '合成中';
+    const detail = prog.detail || prog.stage_label || (ep.status === 'uploading' ? '投稿上传中' : '合成中');
     const barCls = ep.status === 'failed' ? 'bg-danger'
       : (prog.stalled ? 'bg-warning' : 'bg-primary progress-bar-striped progress-bar-animated');
     let html = `<span class="comp-progress d-block">
@@ -337,14 +341,79 @@
   };
   const coverPlaceholder = '<span class="comp-cover-empty"><i class="bi bi-image"></i>无封面</span>';
 
+  // 投稿（防重复）：确认只弹一次，点击立即禁用按钮并提示投稿中；
+  // 后端异步上传 + 幂等守卫，进度靠 loadEpisodes 轮询展示，
+  // 成功/失败终态在轮询里只 toast 一次，失败回 built 可重试。
+  async function publishEpisode(epNo, btn) {
+    if (publishing.has(epNo)) return;  // 已在确认/投稿中，忽略重复点击
+    publishing.set(epNo, { phase: 'confirming' });
+    if (!confirm(`确认投稿第${epNo}期？请先核对投稿信息。`)) {
+      publishing.delete(epNo);
+      return;
+    }
+    publishing.set(epNo, { phase: 'starting' });
+    if (btn) { btn.disabled = true; btn.textContent = '投稿中…'; }
+    const detailBtn = $('detailPublishBtn');
+    if (detailEpisode === epNo && detailBtn) {
+      detailBtn.disabled = true; detailBtn.textContent = '投稿中…';
+    }
+    showToast(`第${epNo}期投稿中，请勿重复点击`, 'info');
+    try {
+      const r = await api(`/compilation/api/episodes/${epNo}/publish`,
+        { method: 'POST', body: '{}' });
+      if (r.status === 'uploading') {
+        publishing.set(epNo, { phase: 'uploading' });
+        loadEpisodes();  // 立即刷新为 uploading + 启动轮询看进度
+      } else {
+        // 同步模式直接完成：先删占位，避免轮询终态再提示一次
+        publishing.delete(epNo);
+        showToast(`投稿成功 ${r.bvid || ''}`, 'success');
+        loadEpisodes();
+        if (detailEpisode === epNo) openDetail(epNo);
+      }
+    } catch (e) {
+      publishing.delete(epNo);
+      showToast(e.message);
+      loadEpisodes();  // 失败回 built，按钮恢复可重试
+      if (detailEpisode === epNo) openDetail(epNo);
+    }
+  }
+
   async function loadEpisodes() {
     const data = await api('/compilation/api/episodes');
     const tbody = $('episodeRows');
     tbody.innerHTML = '';
-    let building = false;
+    let active = publishing.size > 0;
     data.episodes.forEach((ep) => {
-      if (ep.status === 'building') building = true;
-      if (detailEpisode === ep.episode) renderDetailProgress(ep);
+      if (ep.status === 'building' || ep.status === 'uploading') active = true;
+      // 异步投稿终态只提示一次：published 成功 / 回 built（或 failed）失败
+      const pub = publishing.get(ep.episode);
+      if (pub && pub.phase === 'uploading') {
+        if (ep.status === 'published') {
+          publishing.delete(ep.episode);
+          showToast(`投稿成功 ${ep.bvid || ''}`, 'success');
+          if (detailEpisode === ep.episode) openDetail(ep.episode);
+        } else if (ep.status === 'built' || ep.status === 'failed') {
+          publishing.delete(ep.episode);
+          showToast(ep.error_message || `第${ep.episode}期投稿失败，可重试`);
+          if (detailEpisode === ep.episode) openDetail(ep.episode);
+        }
+      }
+      if (detailEpisode === ep.episode) {
+        renderDetailProgress(ep);
+        const detailBtn = $('detailPublishBtn');
+        if (detailBtn) {
+          detailBtn.disabled = !ep.can_publish || publishing.has(ep.episode);
+          detailBtn.textContent = ep.status === 'uploading'
+            || publishing.has(ep.episode) ? '投稿中…'
+            : (ep.status === 'published' ? '已投稿' : '页面内投稿');
+        }
+        const detailStatus = $('detailStatus');
+        if (detailStatus) {
+          detailStatus.textContent = epStatusMeta(ep.status).label
+            + (ep.bvid ? ` · ${ep.bvid}` : '');
+        }
+      }
       const tr = document.createElement('tr');
       const pending = ep.language === '英文' && ep.subtitle_status === 'pending';
       tr.innerHTML = `<td class="comp-ep-no">第${ep.episode}期</td>
@@ -388,14 +457,12 @@
             } catch (e) { showToast(e.message); rebuildBtn.disabled = false; }
           });
       }
-      mkBtn('投稿', ep.can_publish ? 'btn-success' : 'btn-outline-success', async () => {
-        if (!confirm(`确认投稿第${ep.episode}期？请先核对投稿信息。`)) return;
-        try {
-          const r = await api(`/compilation/api/episodes/${ep.episode}/publish`, { method: 'POST', body: '{}' });
-          showToast(`投稿成功 ${r.bvid || ''}`, 'success');
-          loadEpisodes();
-        } catch (e) { showToast(e.message); }
-      }, !ep.can_publish);
+      const publishBtn = mkBtn(
+        ep.status === 'uploading' || publishing.has(ep.episode) ? '投稿中…'
+          : (ep.status === 'published' ? '已投稿' : '投稿'),
+        ep.can_publish ? 'btn-success' : 'btn-outline-success',
+        () => publishEpisode(ep.episode, publishBtn),
+        !ep.can_publish || publishing.has(ep.episode));
       const dropdown = document.createElement('div');
       dropdown.className = 'dropdown';
       dropdown.innerHTML = `<button class="btn btn-sm btn-outline-secondary dropdown-toggle"
@@ -414,7 +481,7 @@
         menu.appendChild(li);
       };
       mkItem(ep.status === 'published' ? '曲目只读' : '载入编排',
-        () => loadPlan(ep.episode), ep.status === 'published' || ep.status === 'building');
+        () => loadPlan(ep.episode), ep.status === 'published' || ep.status === 'building' || ep.status === 'uploading');
       mkItem('投稿信息', async () => {
         const info = await api(`/compilation/api/episodes/${ep.episode}/posting-info`);
         $('postingInfoText').textContent = info.posting_info;
@@ -425,7 +492,7 @@
         await api(`/compilation/api/episodes/${ep.episode}/mark-published`,
           { method: 'POST', body: JSON.stringify({ bvid: '' }) });
         loadEpisodes();
-      }, ep.status === 'published');
+      }, ep.status === 'published' || ep.status === 'uploading');
       const divider = document.createElement('li');
       divider.innerHTML = '<hr class="dropdown-divider">';
       menu.appendChild(divider);
@@ -455,11 +522,11 @@
       tr.appendChild(ops);
       tbody.appendChild(tr);
     });
-    if (building && !pollTimer) {
+    if (active && !pollTimer) {
       pollTimer = setInterval(async () => {
         await loadEpisodes();
       }, 3000);
-    } else if (!building && pollTimer) {
+    } else if (!active && pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;
     }
@@ -518,7 +585,10 @@
           || ep.status === 'published' || ep.status === 'building';
       }
       $('pubBvid').value = ep.bvid || '';
-      $('detailPublishBtn').disabled = !ep.can_publish;
+      $('detailPublishBtn').disabled = !ep.can_publish || publishing.has(epNo);
+      $('detailPublishBtn').textContent = ep.status === 'uploading'
+        || publishing.has(epNo) ? '投稿中…'
+        : (ep.status === 'published' ? '已投稿' : '页面内投稿');
       $('loadPlanBtn').disabled = !d.can_load_plan;
       $('detailTracks').innerHTML = (ep.items || []).map((t) =>
         `<li>${esc(t.title)} <small class="text-muted">${fmtDur(t.duration || 0)}</small> ${ytLink(t)}</li>`).join('');
@@ -557,15 +627,8 @@
       loadEpisodes();
     } catch (e) { showToast(e.message); }
   };
-  $('detailPublishBtn').onclick = async () => {
-    if (!confirm(`确认投稿第${detailEpisode}期？请先核对元数据。`)) return;
-    try {
-      const r = await api(`/compilation/api/episodes/${detailEpisode}/publish`,
-        { method: 'POST', body: '{}' });
-      showToast(`投稿成功 ${r.bvid || ''}`, 'success');
-      loadEpisodes(); openDetail(detailEpisode);
-    } catch (e) { showToast(e.message); }
-  };
+  $('detailPublishBtn').onclick = () =>
+    publishEpisode(detailEpisode, $('detailPublishBtn'));
   $('markPubBtn').onclick = async () => {
     await api(`/compilation/api/episodes/${detailEpisode}/publication`, {
       method: 'POST',

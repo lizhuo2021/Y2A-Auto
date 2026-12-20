@@ -698,7 +698,8 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
     )
 
 
-def publish_episode(metadata_path: str, *, uploader=None, cookie_file: str = "") -> str:
+def publish_episode(metadata_path: str, *, uploader=None, cookie_file: str = "",
+                    progress_callback=None) -> str:
     """显式投稿：读成品 metadata.json，调 BilibiliUploader，返回 BV 号。
 
     bilibili_uploader.upload_video 的 youtube_url 参数即转载 source；
@@ -718,7 +719,7 @@ def publish_episode(metadata_path: str, *, uploader=None, cookie_file: str = "")
         config = _load_config()
         cookie_file = cookie_file or config.get("BILIBILI_COOKIES_PATH") or "cookies/bili_cookies.json"
         uploader = BilibiliUploader(cookie_file)
-    ok, result = uploader.upload_video(
+    upload_kwargs = dict(
         video_file_path=meta["video_path"],
         cover_file_path=meta["cover_path"],
         title=meta["title"],
@@ -728,6 +729,19 @@ def publish_episode(metadata_path: str, *, uploader=None, cookie_file: str = "")
         youtube_url=meta["source"],
         task_id=f"compilation-ep{meta.get('episode')}",
     )
+    if progress_callback is not None:
+        # BilibiliUploader 支持 progress_callback（文本百分比）；注入的
+        # 假 uploader 若不支持该参数就不传，避免 TypeError 误判投稿失败。
+        try:
+            params = inspect.signature(uploader.upload_video).parameters
+            accepts = ("progress_callback" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD
+                for p in params.values()))
+        except (TypeError, ValueError):
+            accepts = False
+        if accepts:
+            upload_kwargs["progress_callback"] = progress_callback
+    ok, result = uploader.upload_video(**upload_kwargs)
     if not ok:
         raise BuildError(f"投稿失败: {result}")
     if isinstance(result, dict):

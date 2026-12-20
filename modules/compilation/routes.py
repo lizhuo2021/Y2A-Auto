@@ -14,6 +14,7 @@ built 后在本页确认投稿信息再投稿（承担 manual_review 的确认�
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -43,6 +44,15 @@ from .task_sync import sync_episode_task
 
 _jobs: dict[int, dict] = {}
 _jobs_lock = threading.Lock()
+# 每期投稿并发锁：同一期同时只允许一个投稿请求进入校验/上传，
+# 重复点击或并发请求直接 409，不会重复调上传器。
+_publish_locks: dict[int, threading.Lock] = {}
+_publish_locks_guard = threading.Lock()
+
+
+def _publish_lock(ep_no: int) -> threading.Lock:
+    with _publish_locks_guard:
+        return _publish_locks.setdefault(int(ep_no), threading.Lock())
 
 
 def _default_login_required(f):
@@ -119,14 +129,23 @@ def create_compilation_blueprint(
     guard = login_required or _default_login_required
     make_state = state_factory or (lambda: CompilationState())
 
-    # 容器重启残留恢复：新进程无构建线程，building 一律是中断残留，标 failed 可重试
+    # 容器重启残留恢复：新进程无构建/投稿线程，building/uploading
+    # 一律是中断残留（同进程活跃任务不误杀）。
     try:
         _boot_state = make_state()
         try:
             with _jobs_lock:
-                _active = [no for no, j in _jobs.items()
-                           if j.get("status") == "building"]
-            for _ep_no in _boot_state.recover_stale_building(_active):
+                _active_building = [no for no, j in _jobs.items()
+                                    if j.get("status") == "building"]
+                _active_uploading = {no for no, j in _jobs.items()
+                                     if j.get("status") == "uploading"}
+            with _publish_locks_guard:
+                _active_uploading |= {
+                    no for no, lock in _publish_locks.items() if lock.locked()}
+            _recovered = _boot_state.recover_stale_building(_active_building)
+            _recovered += _boot_state.recover_stale_uploading(
+                _active_uploading)
+            for _ep_no in _recovered:
                 _ep = _boot_state.get_episode(_ep_no)
                 if _ep:
                     sync_episode_task(_ep, tasks_db_path)
@@ -389,7 +408,7 @@ def create_compilation_blueprint(
                 return err(f"以下歌曲不能入期: {reasons}")
             ep_no = int(data.get("episode") or next_episode_number(state.get_episodes()))
             existing = state.get_episode(ep_no)
-            if existing and existing.get("status") in ("building", "published"):
+            if existing and existing.get("status") in ("building", "uploading", "published"):
                 return err(f"第{ep_no}期状态为 {existing['status']}，不能改计划")
             used_elsewhere = state.used_video_ids() - set(
                 existing["video_ids"] if existing else [])
@@ -523,8 +542,11 @@ def create_compilation_blueprint(
         data = request.get_json(silent=True) or {}
         state = make_state()
         try:
-            if state.get_episode(ep_no) is None:
+            ep = state.get_episode(ep_no)
+            if ep is None:
                 return err(f"第{ep_no}期不存在", 404)
+            if ep.get("status") == "uploading":
+                return err(f"第{ep_no}期正在投稿，不能手动标记", 409)
             state.mark_published(ep_no, data.get("bvid", ""))
             sync_task(state, ep_no)
             return jsonify({"success": True})
@@ -667,16 +689,121 @@ def create_compilation_blueprint(
             job = dict(_jobs.get(ep_no, {}))
         return jsonify({"success": job.get("status") == "built", **job})
 
+    def _call_publish_runner(runner, metadata_path, progress_callback):
+        """调投稿 runner；支持 progress_callback 的才传（注入的假 runner
+        多为 lambda path: ...，不能因多传参数 TypeError 后重试上传）。"""
+        try:
+            params = inspect.signature(runner).parameters
+            accepts = ("progress_callback" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD
+                for p in params.values()))
+        except (TypeError, ValueError):
+            accepts = False
+        if accepts:
+            return runner(metadata_path, progress_callback=progress_callback)
+        return runner(metadata_path)
+
+    def _run_publish(ep_no: int, metadata_path: str, meta: dict, lock):
+        """后台投稿：状态已由 api_publish 原子抢占为 uploading。
+
+        成功 -> published；失败 -> 回 built 并记 error_message，可重试。
+        全程写 progress（上传百分比若上传器可得），页面轮询展示。
+        lock 由 api_publish 取得、这里释放（覆盖整个上传过程）。
+        """
+        try:
+            state = make_state()
+        except Exception:
+            lock.release()
+            raise
+        peak = [0.0]
+        last = {"at": 0.0, "percent": -1.0}
+
+        def on_progress(value):
+            percent = None
+            detail = ""
+            if isinstance(value, dict):
+                percent = value.get("percent")
+                detail = str(value.get("detail") or "")
+            else:
+                text = str(value or "").strip()
+                m = re.search(r"(\d+(?:\.\d+)?)\s*%", text)
+                if m:
+                    percent = float(m.group(1))
+                detail = text
+            if percent is not None:
+                peak[0] = max(peak[0], min(100.0, float(percent)))
+            now = time.monotonic()
+            if (now - last["at"] < 1
+                    and abs(peak[0] - last["percent"]) < 2):
+                return
+            last.update(at=now, percent=peak[0])
+            label = detail if detail and "%" not in detail else "投稿上传中"
+            try:
+                state.set_progress(ep_no, "uploading", peak[0],
+                                   f"{label} {peak[0]:.1f}%")
+                sync_task(state, ep_no, metadata=meta)
+                with _jobs_lock:
+                    _jobs[ep_no] = {"status": "uploading",
+                                    "progress": {"stage": "uploading",
+                                                 "percent": peak[0],
+                                                 "detail": label}}
+            except Exception:
+                pass
+
+        try:
+            runner = publish_runner or publish_episode
+            bvid = _call_publish_runner(runner, metadata_path, on_progress)
+            if not state.complete_publish(ep_no, bvid or ""):
+                # 上传已成功但状态被人工改动：以 B 站结果为准落 published
+                ep = state.get_episode(ep_no)
+                if ep and ep.get("status") != "published":
+                    state.mark_published(ep_no, bvid or "")
+            state.set_progress(ep_no, "published", 100,
+                               f"投稿成功 {bvid or ''}".strip())
+            sync_task(state, ep_no, metadata=meta)
+            with _jobs_lock:
+                _jobs[ep_no] = {"status": "published", "bvid": bvid or ""}
+        except Exception as e:  # noqa: BLE001 失败回 built 可重试，绝不永久 uploading
+            message = str(e)
+            try:
+                state.fail_publish(ep_no, message)
+                state.set_progress(ep_no, "upload_failed", peak[0],
+                                   f"投稿失败：{message}")
+            except Exception:
+                pass
+            sync_task(state, ep_no, metadata=meta)
+            with _jobs_lock:
+                _jobs[ep_no] = {"status": "built", "error": message}
+        finally:
+            state.close()
+            lock.release()
+
     @bp.route("/api/episodes/<int:ep_no>/publish", methods=["POST"])
     @guard
     def api_publish(ep_no):
+        """投稿（幂等）：每期并发锁 + built->uploading 原子抢占。
+
+        重复点击/并发请求：锁被占或状态 uploading/published 一律 409，
+        上传器只会被调用一次。run_async 时立即返回 uploading，
+        上传在后台线程跑，页面轮询进度；失败回 built 可重试。
+        """
+        lock = _publish_lock(ep_no)
+        if not lock.acquire(blocking=False):
+            return err(f"第{ep_no}期正在投稿，请勿重复点击", 409)
+        proceed = False  # 校验+抢占成功后 lock 交给 _run_publish 释放
+        claimed = False
         state = make_state()
         try:
             ep, meta = _metadata_for(state, ep_no)
             if ep is None:
                 return err(f"第{ep_no}期不存在", 404)
-            if ep.get("status") != "built":
-                return err(f"第{ep_no}期状态为 {ep.get('status')}，须 built 后确认投稿信息再投稿")
+            status = ep.get("status")
+            if status == "uploading":
+                return err(f"第{ep_no}期正在投稿，请勿重复点击", 409)
+            if status == "published":
+                return err(f"第{ep_no}期已投稿，不能重复投稿", 409)
+            if status != "built":
+                return err(f"第{ep_no}期状态为 {status}，须 built 后确认投稿信息再投稿")
             if zh_subs() and ep["language"] == "英文" and (
                     ep.get("subtitle_status") == "pending"
                     or meta.get("subtitle_status") == "pending"):
@@ -684,20 +811,63 @@ def create_compilation_blueprint(
             output_dir = ep.get("output_dir") or ""
             metadata_path = ""
             if output_dir and os.path.isdir(output_dir):
-                for name in os.listdir(output_dir):
+                for name in sorted(os.listdir(output_dir)):
                     if name.endswith("-metadata.json"):
                         metadata_path = os.path.join(output_dir, name)
+                        break
             if not metadata_path:
                 return err("找不到成品 metadata.json，不能投稿")
-            runner = publish_runner or publish_episode
-            bvid = runner(metadata_path)
-            state.mark_published(ep_no, bvid or "")
+            if not state.claim_for_publish(ep_no):
+                # 并发下另一请求已抢占（或状态刚变化）：幂等拒绝
+                current = (state.get_episode(ep_no) or {}).get("status")
+                if current == "published":
+                    return err(f"第{ep_no}期已投稿，不能重复投稿", 409)
+                return err(f"第{ep_no}期正在投稿，请勿重复点击", 409)
+            claimed = True
+            state.set_progress(ep_no, "uploading", 0, "投稿上传中 0.0%")
+            with _jobs_lock:
+                _jobs[ep_no] = {"status": "uploading",
+                                "progress": {"stage": "uploading",
+                                             "percent": 0,
+                                             "detail": "投稿上传中"}}
             sync_task(state, ep_no, metadata=meta)
-            return jsonify({"success": True, "bvid": bvid})
+            proceed = True
         except Exception as e:  # noqa: BLE001
+            if claimed:
+                try:
+                    state.fail_publish(ep_no, str(e))
+                except Exception:
+                    pass
             return err(str(e))
         finally:
             state.close()
+            if not proceed:
+                # 校验失败/被拒：释放锁，后续可重试；成功路径由
+                # _run_publish 在上传结束后释放（覆盖整个上传过程）。
+                lock.release()
+        if run_async:
+            try:
+                threading.Thread(
+                    target=_run_publish,
+                    args=(ep_no, metadata_path, meta, lock),
+                    daemon=True).start()
+            except Exception as e:  # noqa: BLE001 线程起不来回 built 可重试
+                lock.release()
+                state = make_state()
+                try:
+                    state.fail_publish(ep_no, str(e))
+                    sync_task(state, ep_no, metadata=meta)
+                finally:
+                    state.close()
+                return err(str(e))
+            return jsonify({"success": True, "status": "uploading"}), 202
+        _run_publish(ep_no, metadata_path, meta, lock)
+        with _jobs_lock:
+            job = dict(_jobs.get(ep_no, {}))
+        if job.get("status") == "published":
+            return jsonify({"success": True, "status": "published",
+                            "bvid": job.get("bvid", "")})
+        return err(job.get("error") or "投稿失败")
 
     # ---------------- API：往期详情 / 全可编辑 ----------------
     @bp.route("/api/episodes/<int:ep_no>")
@@ -713,8 +883,8 @@ def create_compilation_blueprint(
             return jsonify({
                 "success": True, "episode": view, "metadata": meta,
                 "posting_info": posting_info_text(meta),
-                "tracks_readonly": ep.get("status") in ("published", "building"),
-                "can_load_plan": ep.get("status") not in ("published", "building"),
+                "tracks_readonly": ep.get("status") in ("published", "building", "uploading"),
+                "can_load_plan": ep.get("status") not in ("published", "building", "uploading"),
                 "covers": {
                     o: bool(_cover_path(ep, o)) for o in COVER_SIZES},
                 "subtitle": _subtitle_info(ep, meta),
@@ -765,7 +935,7 @@ def create_compilation_blueprint(
             ep = state.get_episode(ep_no)
             if ep is None:
                 return err(f"第{ep_no}期不存在", 404)
-            if ep.get("status") in ("published", "building"):
+            if ep.get("status") in ("published", "building", "uploading"):
                 return err(f"第{ep_no}期已{ep['status']}，曲目只读，不能载入编排")
             pool = {i["video_id"]: i for i in load_pool(state)}
             items = []
@@ -792,6 +962,8 @@ def create_compilation_blueprint(
             ep = state.get_episode(ep_no)
             if ep is None:
                 return err(f"第{ep_no}期不存在", 404)
+            if ep.get("status") == "uploading":
+                return err(f"第{ep_no}期正在投稿，不能改发布状态", 409)
             if data.get("unmark"):
                 status = state.unmark_published(ep_no)
                 if "bvid" in data:
@@ -822,7 +994,7 @@ def create_compilation_blueprint(
                 return err("中文字幕不处理（B站AI字幕），无需重新翻译")
             if ep.get("language") != "英文":
                 return err("中文期不需要翻译字幕")
-            if ep.get("status") in ("published", "building"):
+            if ep.get("status") in ("published", "building", "uploading"):
                 return err(f"第{ep_no}期状态 {ep['status']}，不能重新翻译")
             state.upsert_episode({**ep, "status": "building", "error_message": "",
                                   "items": ep["items"]})
