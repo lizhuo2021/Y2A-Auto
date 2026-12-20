@@ -1,0 +1,178 @@
+# -*- coding: utf-8 -*-
+"""阶段3合成页面/API 单测：Flask test_client + 假数据，不联网不投稿。"""
+
+import io
+import json
+import os
+import tempfile
+import unittest
+
+from flask import Flask
+from PIL import Image
+
+from modules.compilation.builder import BuildResult
+from modules.compilation.routes import create_compilation_blueprint
+from modules.compilation.state import CompilationState
+
+POOL = [
+    {"video_id": "zh1", "title": "小星星", "category": "Chinese single",
+     "duration": 120, "channel": "wekiz song", "cc_by": True},
+    {"video_id": "zh2", "title": "两只老虎", "category": "Chinese single",
+     "duration": 130, "channel": "wekiz song", "cc_by": None},
+    {"video_id": "en1", "title": "Twinkle Twinkle", "category": "English single",
+     "duration": 120, "channel": "wekiz song", "cc_by": True},
+    {"video_id": "bad1", "title": "Not CC", "category": "English single",
+     "duration": 100, "channel": "other", "cc_by": False},
+]
+
+
+class CompilationRoutesTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = os.path.join(self.tmp.name, "compilation.db")
+        self.built = []
+        app = Flask(__name__, template_folder="../templates", static_folder="../static")
+        app.secret_key = "test"
+        # base.html 导航依赖的端点与上下文（真实 app 里都有）
+        for name in ("index", "tasks", "manual_review", "youtube_monitor_index",
+                     "settings", "logout"):
+            app.add_url_rule(f"/{name}", endpoint=name, view_func=lambda: "")
+        from datetime import datetime
+        app.context_processor(lambda: {"csrf_token": "t", "now": datetime.now(),
+                                       "app_settings": {}, "show_logout_in_nav": False})
+        app.register_blueprint(create_compilation_blueprint(
+            state_factory=lambda: CompilationState(self.db),
+            pool_loader=lambda state: [dict(i) for i in POOL],
+            build_runner=self._fake_build,
+            publish_runner=lambda path: "BVtest123",
+            run_async=False,
+        ))
+        self.client = app.test_client()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _fake_build(self, request):
+        self.built.append(request)
+        out = os.path.join(self.tmp.name, f"ep{request.episode_no}")
+        os.makedirs(out, exist_ok=True)
+        stem = f"stem{request.episode_no}"
+        meta = {
+            "episode": request.episode_no, "title": "t", "language": request.language,
+            "subtitle_status": "pending" if request.language == "英文" else "not_needed",
+            "source": "wekiz song（CC BY授权）",
+        }
+        with open(os.path.join(out, f"{stem}-metadata.json"), "w", encoding="utf-8") as f:
+            json.dump(meta, f)
+        for suffix in ("-横版封面.jpg", "-竖版封面.jpg"):
+            Image.new("RGB", (1600, 1200) if "横" in suffix else (1200, 1600)).save(
+                os.path.join(out, stem + suffix))
+        return BuildResult(
+            episode_no=request.episode_no, output_dir=out,
+            video_path=os.path.join(out, f"{stem}.mp4"),
+            cover_path=os.path.join(out, f"{stem}-横版封面.jpg"),
+            cover_vertical_path=os.path.join(out, f"{stem}-竖版封面.jpg"),
+            metadata_path=os.path.join(out, f"{stem}-metadata.json"),
+            posting_info_path=os.path.join(out, f"{stem}-投稿信息.txt"),
+            total_duration=sum(i["duration"] for i in request.items),
+            subtitle_status=meta["subtitle_status"],
+        )
+
+    def test_page_reachable(self):
+        resp = self.client.get("/compilation/")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertIn("视频合成", html)
+        self.assertIn("候选池", html)
+        self.assertIn("compilation.js", html)
+
+    def test_pool_filter_and_hide_non_cc(self):
+        data = self.client.get("/compilation/api/pool").get_json()
+        ids = [i["video_id"] for i in data["items"]]
+        self.assertNotIn("bad1", ids)  # 非 CC BY 不进候选池展示
+        self.assertEqual(data["next_episode"], 1)
+        zh = self.client.get("/compilation/api/pool?language=中文").get_json()
+        self.assertEqual({i["video_id"] for i in zh["items"]}, {"zh1", "zh2"})
+        q = self.client.get("/compilation/api/pool?q=twinkle").get_json()
+        self.assertEqual([i["video_id"] for i in q["items"]], ["en1"])
+
+    def test_save_plan_mixed_language_rejected(self):
+        resp = self.client.post("/compilation/api/plan",
+                                json={"video_ids": ["zh1", "en1"]})
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("混排", resp.get_json()["message"])
+
+    def test_save_plan_and_posting_info(self):
+        resp = self.client.post("/compilation/api/plan",
+                                json={"video_ids": ["zh2", "zh1"]})
+        data = resp.get_json()
+        self.assertTrue(data["success"])
+        self.assertIn("中文儿歌合集", data["title"])
+        info = self.client.get("/compilation/api/episodes/1/posting-info").get_json()
+        self.assertIn("转载来源：wekiz song（CC BY授权）", info["posting_info"])
+        self.assertIn("#中文儿歌 ", info["metadata"]["douyin_caption"])
+        # 顺序即编排顺序
+        self.assertEqual([c["video_id"] for c in info["metadata"]["chapters"]],
+                         ["zh2", "zh1"])
+
+    def test_auto_plan(self):
+        data = self.client.post("/compilation/api/auto-plan", json={}).get_json()
+        self.assertTrue(data["success"])
+        self.assertTrue(data["items"])
+
+    def test_build_then_publish_zh(self):
+        self.client.post("/compilation/api/plan", json={"video_ids": ["zh1", "zh2"]})
+        data = self.client.post("/compilation/api/episodes/1/build", json={}).get_json()
+        self.assertTrue(data["success"], data)
+        eps = self.client.get("/compilation/api/episodes").get_json()["episodes"]
+        self.assertEqual(eps[0]["status"], "built")
+        self.assertTrue(eps[0]["can_publish"])
+        pub = self.client.post("/compilation/api/episodes/1/publish", json={}).get_json()
+        self.assertEqual(pub["bvid"], "BVtest123")
+        eps = self.client.get("/compilation/api/episodes").get_json()["episodes"]
+        self.assertEqual(eps[0]["status"], "published")
+
+    def test_english_subtitle_pending_blocks_publish(self):
+        self.client.post("/compilation/api/plan", json={"video_ids": ["en1"]})
+        self.client.post("/compilation/api/episodes/1/build", json={})
+        eps = self.client.get("/compilation/api/episodes").get_json()["episodes"]
+        self.assertEqual(eps[0]["subtitle_status"], "pending")
+        self.assertFalse(eps[0]["can_publish"])
+        resp = self.client.post("/compilation/api/episodes/1/publish", json={})
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("pending", resp.get_json()["message"])
+
+    def test_cover_replace_size_validation(self):
+        self.client.post("/compilation/api/plan", json={"video_ids": ["zh1"]})
+        self.client.post("/compilation/api/episodes/1/build", json={})
+        # 尺寸不对：拒绝
+        buf = io.BytesIO()
+        Image.new("RGB", (800, 600)).save(buf, "JPEG")
+        buf.seek(0)
+        resp = self.client.post(
+            "/compilation/api/episodes/1/cover/horizontal",
+            data={"cover": (buf, "c.jpg")}, content_type="multipart/form-data")
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("1600x1200", resp.get_json()["message"])
+        # 尺寸对：接受；预览可达
+        buf = io.BytesIO()
+        Image.new("RGB", (1600, 1200)).save(buf, "JPEG")
+        buf.seek(0)
+        resp = self.client.post(
+            "/compilation/api/episodes/1/cover/horizontal",
+            data={"cover": (buf, "c.jpg")}, content_type="multipart/form-data")
+        self.assertTrue(resp.get_json()["success"])
+        preview = self.client.get("/compilation/api/episodes/1/cover/horizontal")
+        self.assertEqual(preview.status_code, 200)
+
+    def test_mark_published(self):
+        self.client.post("/compilation/api/plan", json={"video_ids": ["zh1"]})
+        resp = self.client.post("/compilation/api/episodes/1/mark-published",
+                                json={"bvid": "BVmanual"})
+        self.assertTrue(resp.get_json()["success"])
+        eps = self.client.get("/compilation/api/episodes").get_json()["episodes"]
+        self.assertEqual(eps[0]["bvid"], "BVmanual")
+
+
+if __name__ == "__main__":
+    unittest.main()

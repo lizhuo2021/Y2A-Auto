@@ -1,0 +1,472 @@
+# -*- coding: utf-8 -*-
+"""视频合成页面与 JSON API（阶段3）。
+
+最小侵入：Flask Blueprint，app.py 只注册；登录校验复用 app 传入的
+login_required 装饰器（未传入时按相同规则自校验：启用密码保护且未登录
+则跳登录页）。
+
+合成动作偏差说明：现有 task_manager 是单曲搬运管线（add_task 只收
+YouTube URL、状态机固定为下载/字幕/审核/上传），把合集塞进去要改
+10125 行大文件多处；本阶段用后台线程执行合成 + 页面轮询期状态，
+built 后在本页确认投稿信息再投稿（承担 manual_review 的确认角色），
+不硬改 task_manager。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+from functools import wraps
+from typing import Callable, Optional
+
+from flask import Blueprint, jsonify, redirect, render_template, request, send_file, session, url_for
+
+from .builder import BuildRequest, build_episode, make_license_fetcher, publish_episode
+from .catalog import build_pool, get_author_pool, get_monitor_videos, verify_license
+from .cover import COVER_SIZES, CoverSizeError, validate_cover_size
+from .metadata import build_metadata, build_title, posting_info_text
+from .planner import MixedLanguageError, next_episode_number, plan_episode, validate_plan_language
+from .state import CompilationState
+
+_jobs: dict[int, dict] = {}
+_jobs_lock = threading.Lock()
+
+
+def _default_login_required(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        try:
+            from ..config_manager import load_config
+
+            config = load_config() or {}
+        except Exception:
+            config = {}
+        if config.get("password_protection_enabled") and "logged_in" not in session:
+            if request.path.startswith("/compilation/api/"):
+                return jsonify({"success": False, "message": "请先登录"}), 401
+            return redirect(url_for("login", next=request.full_path))
+        return f(*args, **kwargs)
+
+    return decorated
+
+
+def _item_dict(item) -> dict:
+    if isinstance(item, dict):
+        d = dict(item)
+    else:
+        d = {
+            "video_id": item.video_id, "title": item.title, "category": item.category,
+            "duration": item.duration, "channel": item.channel,
+            "channel_id": item.channel_id, "url": item.url,
+            "source": item.source, "cc_by": item.cc_by,
+        }
+    d.setdefault("language", "")
+    if not d["language"] and d.get("category"):
+        from .catalog import LANG_OF_CATEGORY
+
+        d["language"] = LANG_OF_CATEGORY.get(d["category"], "")
+    if d.get("cc_by") is not None:
+        d["cc_by"] = bool(d["cc_by"])
+    return d
+
+
+def create_compilation_blueprint(
+    *,
+    login_required: Optional[Callable] = None,
+    state_factory: Optional[Callable[[], CompilationState]] = None,
+    pool_loader: Optional[Callable[[CompilationState], list]] = None,
+    build_runner: Optional[Callable] = None,
+    publish_runner: Optional[Callable] = None,
+    run_async: bool = True,
+) -> Blueprint:
+    """创建合集 Blueprint。依赖可注入，便于单测用假数据。"""
+    bp = Blueprint("compilation", __name__, url_prefix="/compilation")
+    guard = login_required or _default_login_required
+    make_state = state_factory or (lambda: CompilationState())
+
+    def load_pool(state) -> list[dict]:
+        if pool_loader is not None:
+            return [_item_dict(i) for i in pool_loader(state)]
+        pool = build_pool(get_monitor_videos(), skip_ids=state.permanent_skip_ids())
+        cache = state.license_cache()
+        for item in pool:
+            if item.video_id in cache:
+                item.cc_by = bool(cache[item.video_id].get("cc_by"))
+        state.upsert_pool_items(pool)
+        # 合并已入库的存量池（如 catalog 导入），监控历史不全时也有歌可选
+        merged = {i.video_id: _item_dict(i) for i in pool}
+        for row in state.get_pool_items():
+            merged.setdefault(row["video_id"], _item_dict(row))
+        return list(merged.values())
+
+    def err(message, status=400):
+        return jsonify({"success": False, "message": message}), status
+
+    def episode_view(ep: dict) -> dict:
+        ep = dict(ep)
+        # 英文期字幕状态：库里没记时默认 pending，明确提示并禁止投稿
+        if ep.get("language") == "英文" and not ep.get("subtitle_status"):
+            ep["subtitle_status"] = "pending"
+        ep["can_publish"] = (
+            ep.get("status") == "built" and ep.get("subtitle_status") != "pending"
+        )
+        with _jobs_lock:
+            job = _jobs.get(int(ep["episode"]))
+        if job:
+            ep["job"] = dict(job)
+        return ep
+
+    # ---------------- 页面 ----------------
+    @bp.route("/")
+    @guard
+    def index():
+        return render_template("compilation.html")
+
+    # ---------------- API：候选池 ----------------
+    @bp.route("/api/pool")
+    @guard
+    def api_pool():
+        state = make_state()
+        try:
+            items = load_pool(state)
+            used = state.used_video_ids()
+            skip = state.permanent_skip_ids()
+            language = request.args.get("language", "").strip()
+            author = request.args.get("author", "").strip()
+            q = request.args.get("q", "").strip().lower()
+            out = []
+            for it in items:
+                if it["video_id"] in skip or it.get("cc_by") is False:
+                    continue
+                if language and it.get("language") != language:
+                    continue
+                if author and author not in (it.get("channel") or "") \
+                        and author != (it.get("channel_id") or ""):
+                    continue
+                if q and q not in (it.get("title") or "").lower():
+                    continue
+                it = dict(it)
+                it["used"] = it["video_id"] in used
+                out.append(it)
+            authors = sorted({i.get("channel") for i in items if i.get("channel")})
+            return jsonify({
+                "success": True, "items": out, "authors": authors,
+                "author_pool": [a.channel_id for a in get_author_pool()],
+                "next_episode": next_episode_number(state.get_episodes()),
+            })
+        finally:
+            state.close()
+
+    @bp.route("/api/auto-plan", methods=["POST"])
+    @guard
+    def api_auto_plan():
+        state = make_state()
+        try:
+            pool_items = load_pool(state)
+            from .catalog import PoolItem
+
+            pool = [PoolItem(
+                video_id=i["video_id"], title=i.get("title", ""),
+                category=i["category"], duration=float(i.get("duration") or 0),
+                channel=i.get("channel", ""), channel_id=i.get("channel_id", ""),
+                cc_by=i.get("cc_by"),
+            ) for i in pool_items if i.get("category")]
+            ep_no = next_episode_number(state.get_episodes())
+            plan = plan_episode(pool, used_ids=state.used_video_ids(),
+                                skip_ids=state.permanent_skip_ids(), episode_no=ep_no)
+            if not plan:
+                return err("候选池无可用歌曲，无法自动选期")
+            return jsonify({
+                "success": True, "episode": ep_no, "language": plan["language"],
+                "total_duration": plan["total_duration"],
+                "title": build_title(plan["language"], plan["total_duration"], ep_no),
+                "items": [_item_dict(i) for i in plan["items"]],
+                "unverified": plan["unverified"],
+            })
+        finally:
+            state.close()
+
+    # ---------------- API：保存计划 ----------------
+    @bp.route("/api/plan", methods=["POST"])
+    @guard
+    def api_save_plan():
+        data = request.get_json(silent=True) or {}
+        video_ids = data.get("video_ids") or []
+        if not video_ids:
+            return err("空编排：没有歌曲")
+        if len(set(video_ids)) != len(video_ids):
+            return err("编排里有重复歌曲")
+        state = make_state()
+        try:
+            pool = {i["video_id"]: i for i in load_pool(state)}
+            missing = [v for v in video_ids if v not in pool]
+            if missing:
+                return err(f"候选池里没有这些歌曲: {missing}")
+            items = [pool[v] for v in video_ids]
+
+            class _I:
+                def __init__(self, d):
+                    self.language = d.get("language", "")
+
+            try:
+                language = validate_plan_language([_I(i) for i in items])
+            except (MixedLanguageError, ValueError) as e:
+                return err(str(e))
+            bad = [i["video_id"] for i in items if i.get("cc_by") is False]
+            if bad:
+                return err(f"以下歌曲非 CC BY，不能入期: {bad}")
+            ep_no = int(data.get("episode") or next_episode_number(state.get_episodes()))
+            existing = state.get_episode(ep_no)
+            if existing and existing.get("status") in ("building", "published"):
+                return err(f"第{ep_no}期状态为 {existing['status']}，不能改计划")
+            used_elsewhere = state.used_video_ids() - set(
+                existing["video_ids"] if existing else [])
+            conflict = [v for v in video_ids if v in used_elsewhere]
+            if conflict:
+                return err(f"以下歌曲已被其他期占用: {conflict}")
+            total = sum(float(i.get("duration") or 0) for i in items)
+            title = build_title(language, total, ep_no)
+            state.upsert_episode({
+                "episode": ep_no, "language": language, "status": "planned",
+                "title": title, "total_duration": total,
+                "subtitle_status": "pending" if language == "英文" else "not_needed",
+                "error_message": "",
+                "items": [{"video_id": i["video_id"], "title": i.get("title", ""),
+                           "category": i.get("category", ""), "language": language,
+                           "duration": float(i.get("duration") or 0)} for i in items],
+            })
+            return jsonify({"success": True, "episode": ep_no, "language": language,
+                            "title": title, "total_duration": total})
+        finally:
+            state.close()
+
+    # ---------------- API：期列表 / 投稿信息 ----------------
+    @bp.route("/api/episodes")
+    @guard
+    def api_episodes():
+        state = make_state()
+        try:
+            return jsonify({"success": True,
+                            "episodes": [episode_view(e) for e in state.get_episodes()]})
+        finally:
+            state.close()
+
+    def _metadata_for(state, ep_no: int):
+        ep = state.get_episode(ep_no)
+        if not ep:
+            return None, None
+        meta = None
+        output_dir = ep.get("output_dir") or ""
+        if output_dir and os.path.isdir(output_dir):
+            for name in os.listdir(output_dir):
+                if name.endswith("-metadata.json"):
+                    with open(os.path.join(output_dir, name), encoding="utf-8") as f:
+                        meta = json.load(f)
+                    break
+        if meta is None:
+            items = [{"video_id": t["video_id"], "name": t["title"],
+                      "duration": t["duration"]} for t in ep["items"]]
+            meta = build_metadata(episode_no=ep_no, language=ep["language"], items=items)
+            meta["subtitle_status"] = ep.get("subtitle_status") or (
+                "pending" if ep["language"] == "英文" else "not_needed")
+        return ep, meta
+
+    @bp.route("/api/episodes/<int:ep_no>/posting-info")
+    @guard
+    def api_posting_info(ep_no):
+        state = make_state()
+        try:
+            ep, meta = _metadata_for(state, ep_no)
+            if ep is None:
+                return err(f"第{ep_no}期不存在", 404)
+            return jsonify({"success": True, "metadata": meta,
+                            "posting_info": posting_info_text(meta),
+                            "episode": episode_view(ep)})
+        finally:
+            state.close()
+
+    @bp.route("/api/episodes/<int:ep_no>/mark-published", methods=["POST"])
+    @guard
+    def api_mark_published(ep_no):
+        data = request.get_json(silent=True) or {}
+        state = make_state()
+        try:
+            if state.get_episode(ep_no) is None:
+                return err(f"第{ep_no}期不存在", 404)
+            state.mark_published(ep_no, data.get("bvid", ""))
+            return jsonify({"success": True})
+        finally:
+            state.close()
+
+    # ---------------- API：合成 / 投稿 ----------------
+    def _run_build(ep_no: int):
+        state = make_state()
+        try:
+            ep = state.get_episode(ep_no)
+            items = [{"video_id": t["video_id"], "name": t["title"], "title": t["title"],
+                      "duration": t["duration"], "category": t["category"]}
+                     for t in ep["items"]]
+            # 构建前逐条核 CC BY（与 CLI 一致）
+            pool = {i["video_id"]: i for i in load_pool(state)}
+            unverified = [i for i in items
+                          if pool.get(i["video_id"], {}).get("cc_by") is None]
+            if unverified and build_runner is None:
+                fetcher = make_license_fetcher()
+                cache = state.license_cache()
+                for i in unverified:
+                    info = verify_license(
+                        i["video_id"], fetcher, cache,
+                        expected_channel=pool[i["video_id"]].get("channel") or None)
+                    state.save_license(i["video_id"], info)
+                bad = [i["video_id"] for i in items
+                       if cache.get(i["video_id"], {}).get("cc_by") is False]
+                if bad:
+                    raise RuntimeError(f"以下歌曲非 CC BY，已永久跳过，请重新编排: {bad}")
+            runner = build_runner or build_episode
+            result = runner(BuildRequest(episode_no=ep_no, language=ep["language"],
+                                         items=items))
+            state.upsert_episode({
+                "episode": ep_no, "language": ep["language"], "status": "built",
+                "title": ep.get("title", ""), "total_duration": result.total_duration,
+                "output_dir": result.output_dir, "video_path": result.video_path,
+                "subtitle_status": result.subtitle_status, "error_message": "",
+                "items": items,
+            })
+            with _jobs_lock:
+                _jobs[ep_no] = {"status": "built", "output_dir": result.output_dir}
+        except Exception as e:  # noqa: BLE001 页面要看到失败原因
+            try:
+                ep = state.get_episode(ep_no)
+                if ep:
+                    state.upsert_episode({**ep, "status": "failed",
+                                          "error_message": str(e),
+                                          "items": ep["items"]})
+            except Exception:
+                pass
+            with _jobs_lock:
+                _jobs[ep_no] = {"status": "failed", "error": str(e)}
+        finally:
+            state.close()
+
+    @bp.route("/api/episodes/<int:ep_no>/build", methods=["POST"])
+    @guard
+    def api_build(ep_no):
+        state = make_state()
+        try:
+            ep = state.get_episode(ep_no)
+            if ep is None:
+                return err(f"第{ep_no}期不存在，先保存计划", 404)
+            if ep.get("status") == "building":
+                return err(f"第{ep_no}期正在合成")
+            if ep.get("status") == "published":
+                return err(f"第{ep_no}期已投稿，不能重新合成")
+            state.upsert_episode({**ep, "status": "building", "error_message": "",
+                                  "items": ep["items"]})
+        finally:
+            state.close()
+        with _jobs_lock:
+            _jobs[ep_no] = {"status": "building"}
+        if run_async:
+            threading.Thread(target=_run_build, args=(ep_no,), daemon=True).start()
+            return jsonify({"success": True, "status": "building"})
+        _run_build(ep_no)
+        with _jobs_lock:
+            job = dict(_jobs.get(ep_no, {}))
+        return jsonify({"success": job.get("status") == "built", **job})
+
+    @bp.route("/api/episodes/<int:ep_no>/publish", methods=["POST"])
+    @guard
+    def api_publish(ep_no):
+        state = make_state()
+        try:
+            ep, meta = _metadata_for(state, ep_no)
+            if ep is None:
+                return err(f"第{ep_no}期不存在", 404)
+            if ep.get("status") != "built":
+                return err(f"第{ep_no}期状态为 {ep.get('status')}，须 built 后确认投稿信息再投稿")
+            if ep["language"] == "英文" and (
+                    ep.get("subtitle_status") == "pending"
+                    or meta.get("subtitle_status") == "pending"):
+                return err("英文期中文字幕未完成（pending），禁止投稿")
+            output_dir = ep.get("output_dir") or ""
+            metadata_path = ""
+            if output_dir and os.path.isdir(output_dir):
+                for name in os.listdir(output_dir):
+                    if name.endswith("-metadata.json"):
+                        metadata_path = os.path.join(output_dir, name)
+            if not metadata_path:
+                return err("找不到成品 metadata.json，不能投稿")
+            runner = publish_runner or publish_episode
+            bvid = runner(metadata_path)
+            state.mark_published(ep_no, bvid or "")
+            return jsonify({"success": True, "bvid": bvid})
+        except Exception as e:  # noqa: BLE001
+            return err(str(e))
+        finally:
+            state.close()
+
+    # ---------------- API：封面预览 / 替换 ----------------
+    def _cover_path(ep: dict, orientation: str) -> str:
+        output_dir = ep.get("output_dir") or ""
+        suffix = "-横版封面.jpg" if orientation == "horizontal" else "-竖版封面.jpg"
+        if output_dir and os.path.isdir(output_dir):
+            for name in os.listdir(output_dir):
+                if name.endswith(suffix):
+                    return os.path.join(output_dir, name)
+        return ""
+
+    @bp.route("/api/episodes/<int:ep_no>/cover/<orientation>")
+    @guard
+    def api_cover_preview(ep_no, orientation):
+        if orientation not in COVER_SIZES:
+            return err("未知封面方向", 404)
+        state = make_state()
+        try:
+            ep = state.get_episode(ep_no)
+            if ep is None:
+                return err(f"第{ep_no}期不存在", 404)
+            path = _cover_path(ep, orientation)
+            if not path or not os.path.exists(path):
+                return err("封面不存在（合成后才有）", 404)
+            return send_file(path, mimetype="image/jpeg")
+        finally:
+            state.close()
+
+    @bp.route("/api/episodes/<int:ep_no>/cover/<orientation>", methods=["POST"])
+    @guard
+    def api_cover_replace(ep_no, orientation):
+        if orientation not in COVER_SIZES:
+            return err("未知封面方向", 404)
+        upload = request.files.get("cover")
+        if upload is None or not upload.filename:
+            return err("没有上传封面文件")
+        from PIL import Image, UnidentifiedImageError
+
+        try:
+            with Image.open(upload.stream) as img:
+                width, height = img.width, img.height
+                img.verify()
+        except (UnidentifiedImageError, OSError):
+            return err("上传的不是有效图片")
+        try:
+            validate_cover_size(width, height, orientation)
+        except CoverSizeError as e:
+            return err(str(e))
+        state = make_state()
+        try:
+            ep = state.get_episode(ep_no)
+            if ep is None:
+                return err(f"第{ep_no}期不存在", 404)
+            path = _cover_path(ep, orientation)
+            if not path:
+                return err("成品目录不存在，先合成再换封面")
+            upload.stream.seek(0)
+            with Image.open(upload.stream) as img:
+                img.convert("RGB").save(path, "JPEG", quality=92)
+            return jsonify({"success": True, "cover_path": path,
+                            "width": width, "height": height})
+        finally:
+            state.close()
+
+    return bp

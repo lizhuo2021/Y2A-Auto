@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+
+{% block title %}视频合成 - Y2A-Auto{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <h2><i class="bi bi-collection-play text-primary"></i> 视频合成</h2>
+    <span class="text-muted">作者池来自 YouTube 监控配置；每期约30分钟，语言不混排</span>
+</div>
+
+<div id="compilationAlert" class="alert d-none" role="alert"></div>
+
+<div class="row">
+    <!-- 候选池 -->
+    <div class="col-lg-5 mb-4">
+        <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span><i class="bi bi-music-note-list"></i> 候选池</span>
+                <button class="btn btn-sm btn-outline-primary" id="autoPlanBtn">按规则自动选一期</button>
+            </div>
+            <div class="card-body">
+                <div class="row g-2 mb-3">
+                    <div class="col-4">
+                        <select class="form-select form-select-sm" id="filterLanguage">
+                            <option value="">全部语言</option>
+                            <option value="中文">中文</option>
+                            <option value="英文">英文</option>
+                        </select>
+                    </div>
+                    <div class="col-4">
+                        <select class="form-select form-select-sm" id="filterAuthor">
+                            <option value="">全部作者</option>
+                        </select>
+                    </div>
+                    <div class="col-4">
+                        <input class="form-control form-control-sm" id="filterQuery" placeholder="搜索歌名">
+                    </div>
+                </div>
+                <div id="poolList" class="list-group" style="max-height:560px;overflow-y:auto"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 本期编排 -->
+    <div class="col-lg-7 mb-4">
+        <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span><i class="bi bi-list-ol"></i> 本期编排（拖放排序）</span>
+                <span class="badge bg-secondary" id="planEpisodeBadge">第-期</span>
+            </div>
+            <div class="card-body">
+                <div class="mb-2">
+                    <strong id="planTitle">尚未选歌</strong>
+                    <span class="text-muted ms-2" id="planSummary"></span>
+                </div>
+                <div id="subtitlePendingAlert" class="alert alert-warning d-none">
+                    英文期中文字幕未完成（pending）：可以合成，但禁止投稿，字幕链路接通前请勿发布。
+                </div>
+                <ol id="planList" class="list-group list-group-numbered mb-3"></ol>
+                <div class="d-flex gap-2">
+                    <button class="btn btn-primary" id="savePlanBtn">保存计划</button>
+                    <button class="btn btn-success" id="buildBtn">开始合成</button>
+                    <button class="btn btn-outline-secondary" id="clearPlanBtn">清空</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 期列表与成品 -->
+<div class="card mb-5">
+    <div class="card-header"><i class="bi bi-archive"></i> 期列表与成品</div>
+    <div class="card-body">
+        <div class="table-responsive">
+            <table class="table table-striped align-middle">
+                <thead><tr>
+                    <th>期</th><th>语言</th><th>标题</th><th>状态</th><th>封面</th><th>操作</th>
+                </tr></thead>
+                <tbody id="episodeRows"></tbody>
+            </table>
+        </div>
+        <div id="postingInfoBox" class="d-none">
+            <div class="d-flex justify-content-between align-items-center">
+                <h5>投稿信息</h5>
+                <button class="btn btn-sm btn-outline-primary" id="copyPostingInfoBtn">一键复制</button>
+            </div>
+            <pre id="postingInfoText" class="bg-light p-3" style="white-space:pre-wrap"></pre>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='compilation.js') }}"></script>
+{% endblock %}

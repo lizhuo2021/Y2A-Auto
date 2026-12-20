@@ -107,6 +107,12 @@ class CompilationState:
             """
         )
         c.commit()
+        # 阶段3页面需要：字幕状态与失败原因（旧库补列）
+        cols = {r[1] for r in c.execute("PRAGMA table_info(compilation_episodes)")}
+        for col in ("subtitle_status", "error_message"):
+            if col not in cols:
+                c.execute(f"ALTER TABLE compilation_episodes ADD COLUMN {col} TEXT DEFAULT ''")
+        c.commit()
 
     # ---- episodes ----
     def upsert_episode(self, episode: dict) -> None:
@@ -142,6 +148,11 @@ class CompilationState:
                 now,
             ),
         )
+        if episode.get("subtitle_status") is not None or episode.get("error_message") is not None:
+            self._conn.execute(
+                "UPDATE compilation_episodes SET subtitle_status=?, error_message=? WHERE episode=?",
+                (episode.get("subtitle_status", ""), episode.get("error_message", ""), ep_no),
+            )
         items = episode.get("items") or []
         if items:
             self._conn.execute(
@@ -181,6 +192,18 @@ class CompilationState:
             ep["video_ids"] = [t["video_id"] for t in ep["items"]]
             episodes.append(ep)
         return episodes
+
+    def get_episode(self, episode_no: int):
+        for ep in self.get_episodes():
+            if ep["episode"] == int(episode_no):
+                return ep
+        return None
+
+    def get_pool_items(self) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT * FROM compilation_pool ORDER BY channel, title"
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     def mark_published(self, episode_no: int, bvid: str = "") -> None:
         self._conn.execute(
