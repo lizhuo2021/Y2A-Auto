@@ -1,0 +1,313 @@
+# -*- coding: utf-8 -*-
+"""合集状态存储：sqlite（沿用 db/ 现有方式，同 youtube_monitor）。
+
+表：compilation_episodes / compilation_tracks / compilation_pool /
+compilation_license_cache / compilation_permanent_skip。
+兼容旧脚本 state.json 一次性导入。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from datetime import datetime
+from typing import Iterable, Optional
+
+EPISODE_STATUSES = ("planned", "building", "built", "uploading", "published", "failed")
+# 占用歌曲、防重复的状态
+OCCUPYING_STATUSES = ("planned", "building", "built", "uploading", "published")
+
+
+def _now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def default_db_path() -> str:
+    try:
+        from ..utils import get_app_subdir
+
+        return os.path.join(get_app_subdir("db"), "compilation.db")
+    except Exception:
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        return os.path.join(root, "db", "compilation.db")
+
+
+class CompilationState:
+    def __init__(self, db_path: Optional[str] = None):
+        self.db_path = db_path or default_db_path()
+        if self.db_path != ":memory:":
+            os.makedirs(os.path.dirname(self.db_path) or ".", exist_ok=True)
+        self._conn = sqlite3.connect(self.db_path)
+        self._conn.row_factory = sqlite3.Row
+        self._init_tables()
+
+    def close(self):
+        self._conn.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def _init_tables(self):
+        c = self._conn
+        c.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS compilation_episodes (
+                episode INTEGER PRIMARY KEY,
+                language TEXT DEFAULT '',
+                status TEXT DEFAULT 'planned',
+                title TEXT DEFAULT '',
+                total_duration REAL DEFAULT 0,
+                output_dir TEXT DEFAULT '',
+                video_path TEXT DEFAULT '',
+                bvid TEXT DEFAULT '',
+                created_at TEXT DEFAULT '',
+                published_at TEXT DEFAULT '',
+                updated_at TEXT DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS compilation_tracks (
+                episode INTEGER NOT NULL,
+                position INTEGER NOT NULL,
+                video_id TEXT NOT NULL,
+                title TEXT DEFAULT '',
+                category TEXT DEFAULT '',
+                language TEXT DEFAULT '',
+                duration REAL DEFAULT 0,
+                PRIMARY KEY (episode, position)
+            );
+            CREATE TABLE IF NOT EXISTS compilation_pool (
+                video_id TEXT PRIMARY KEY,
+                channel TEXT DEFAULT '',
+                channel_id TEXT DEFAULT '',
+                title TEXT DEFAULT '',
+                category TEXT DEFAULT '',
+                language TEXT DEFAULT '',
+                duration REAL DEFAULT 0,
+                cc_by INTEGER DEFAULT NULL,
+                source TEXT DEFAULT 'monitor',
+                used_by_episode INTEGER DEFAULT NULL
+            );
+            CREATE TABLE IF NOT EXISTS compilation_license_cache (
+                video_id TEXT PRIMARY KEY,
+                license TEXT,
+                channel TEXT DEFAULT '',
+                cc_by INTEGER DEFAULT 0,
+                checked_at TEXT DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS compilation_permanent_skip (
+                video_id TEXT PRIMARY KEY,
+                reason TEXT DEFAULT '',
+                license TEXT,
+                channel TEXT DEFAULT '',
+                at TEXT DEFAULT ''
+            );
+            """
+        )
+        c.commit()
+
+    # ---- episodes ----
+    def upsert_episode(self, episode: dict) -> None:
+        ep_no = int(episode["episode"])
+        status = episode.get("status", "planned")
+        if status not in EPISODE_STATUSES:
+            raise ValueError(f"未知期状态: {status}")
+        now = _now_iso()
+        self._conn.execute(
+            """
+            INSERT INTO compilation_episodes
+                (episode, language, status, title, total_duration, output_dir,
+                 video_path, bvid, created_at, published_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(episode) DO UPDATE SET
+                language=excluded.language, status=excluded.status,
+                title=excluded.title, total_duration=excluded.total_duration,
+                output_dir=excluded.output_dir, video_path=excluded.video_path,
+                bvid=excluded.bvid, published_at=excluded.published_at,
+                updated_at=excluded.updated_at
+            """,
+            (
+                ep_no,
+                episode.get("language", ""),
+                status,
+                episode.get("title", ""),
+                float(episode.get("total_duration") or episode.get("actual_duration") or 0),
+                episode.get("output_dir", ""),
+                episode.get("video_path", ""),
+                episode.get("bvid", ""),
+                episode.get("created_at") or now,
+                episode.get("published_at", ""),
+                now,
+            ),
+        )
+        items = episode.get("items") or []
+        if items:
+            self._conn.execute(
+                "DELETE FROM compilation_tracks WHERE episode = ?", (ep_no,)
+            )
+            for pos, item in enumerate(items):
+                self._conn.execute(
+                    "INSERT INTO compilation_tracks VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        ep_no,
+                        pos,
+                        item.get("id") or item.get("video_id", ""),
+                        item.get("title") or item.get("name", ""),
+                        item.get("category", ""),
+                        item.get("language", episode.get("language", "")),
+                        float(item.get("duration") or 0),
+                    ),
+                )
+                self._conn.execute(
+                    "UPDATE compilation_pool SET used_by_episode = ? WHERE video_id = ?",
+                    (ep_no, item.get("id") or item.get("video_id", "")),
+                )
+        self._conn.commit()
+
+    def get_episodes(self) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT * FROM compilation_episodes ORDER BY episode"
+        ).fetchall()
+        episodes = []
+        for row in rows:
+            ep = dict(row)
+            tracks = self._conn.execute(
+                "SELECT * FROM compilation_tracks WHERE episode = ? ORDER BY position",
+                (ep["episode"],),
+            ).fetchall()
+            ep["items"] = [dict(t) for t in tracks]
+            ep["video_ids"] = [t["video_id"] for t in ep["items"]]
+            episodes.append(ep)
+        return episodes
+
+    def mark_published(self, episode_no: int, bvid: str = "") -> None:
+        self._conn.execute(
+            "UPDATE compilation_episodes SET status='published', bvid=?, "
+            "published_at=?, updated_at=? WHERE episode=?",
+            (bvid, _now_iso(), _now_iso(), int(episode_no)),
+        )
+        self._conn.commit()
+
+    def used_video_ids(self) -> set[str]:
+        placeholders = ",".join("?" * len(OCCUPYING_STATUSES))
+        rows = self._conn.execute(
+            f"SELECT t.video_id FROM compilation_tracks t "
+            f"JOIN compilation_episodes e ON e.episode = t.episode "
+            f"WHERE e.status IN ({placeholders})",
+            OCCUPYING_STATUSES,
+        ).fetchall()
+        return {r["video_id"] for r in rows}
+
+    # ---- pool / license / skip ----
+    def upsert_pool_items(self, items: Iterable) -> None:
+        for item in items:
+            get = item.get if isinstance(item, dict) else lambda k, d=None: getattr(item, k, d)
+            cc_by = get("cc_by")
+            self._conn.execute(
+                """
+                INSERT INTO compilation_pool
+                    (video_id, channel, channel_id, title, category, language,
+                     duration, cc_by, source)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(video_id) DO UPDATE SET
+                    channel=excluded.channel, channel_id=excluded.channel_id,
+                    title=excluded.title, category=excluded.category,
+                    language=excluded.language, duration=excluded.duration,
+                    cc_by=COALESCE(excluded.cc_by, compilation_pool.cc_by),
+                    source=excluded.source
+                """,
+                (
+                    get("video_id") or get("id"),
+                    get("channel", "") or "",
+                    get("channel_id", "") or "",
+                    get("title", "") or "",
+                    get("category", "") or "",
+                    get("language", "") or "",
+                    float(get("duration") or 0),
+                    None if cc_by is None else int(bool(cc_by)),
+                    get("source", "monitor") or "monitor",
+                ),
+            )
+        self._conn.commit()
+
+    def license_cache(self) -> dict:
+        rows = self._conn.execute("SELECT * FROM compilation_license_cache").fetchall()
+        return {
+            r["video_id"]: {
+                "license": r["license"],
+                "channel": r["channel"],
+                "cc_by": bool(r["cc_by"]),
+                "checked_at": r["checked_at"],
+            }
+            for r in rows
+        }
+
+    def save_license(self, video_id: str, info: dict) -> None:
+        self._conn.execute(
+            "INSERT OR REPLACE INTO compilation_license_cache VALUES (?, ?, ?, ?, ?)",
+            (
+                video_id,
+                info.get("license"),
+                info.get("channel", ""),
+                int(bool(info.get("cc_by"))),
+                info.get("checked_at") or _now_iso(),
+            ),
+        )
+        if not info.get("cc_by"):
+            self._conn.execute(
+                "INSERT OR REPLACE INTO compilation_permanent_skip VALUES (?, ?, ?, ?, ?)",
+                (
+                    video_id,
+                    info.get("skip_reason", "not_cc_by"),
+                    info.get("license"),
+                    info.get("channel", ""),
+                    _now_iso(),
+                ),
+            )
+        self._conn.commit()
+
+    def permanent_skip_ids(self) -> set[str]:
+        rows = self._conn.execute(
+            "SELECT video_id FROM compilation_permanent_skip"
+        ).fetchall()
+        return {r["video_id"] for r in rows}
+
+    # ---- legacy import ----
+    def import_legacy_state(self, state: dict) -> dict:
+        """导入旧脚本 state.json（license_cache / permanent_skip / episodes）。"""
+        counts = {"license_cache": 0, "permanent_skip": 0, "episodes": 0}
+        for vid, info in (state.get("license_cache") or {}).items():
+            self._conn.execute(
+                "INSERT OR REPLACE INTO compilation_license_cache VALUES (?, ?, ?, ?, ?)",
+                (
+                    vid,
+                    info.get("license"),
+                    info.get("channel", ""),
+                    int(bool(info.get("cc_by"))),
+                    info.get("checked_at", ""),
+                ),
+            )
+            counts["license_cache"] += 1
+        for vid, info in (state.get("permanent_skip") or {}).items():
+            self._conn.execute(
+                "INSERT OR REPLACE INTO compilation_permanent_skip VALUES (?, ?, ?, ?, ?)",
+                (
+                    vid,
+                    info.get("reason", ""),
+                    info.get("license"),
+                    info.get("channel", ""),
+                    info.get("at", ""),
+                ),
+            )
+            counts["permanent_skip"] += 1
+        self._conn.commit()
+        for ep in (state.get("episodes") or {}).values():
+            self.upsert_episode(ep)
+            counts["episodes"] += 1
+        return counts
+
+    def import_legacy_state_file(self, path: str) -> dict:
+        with open(path, encoding="utf-8") as f:
+            return self.import_legacy_state(json.load(f))

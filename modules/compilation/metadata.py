@@ -1,0 +1,152 @@
+# -*- coding: utf-8 -*-
+"""投稿元数据生成：标题/文件名/标签/分类/转载来源/简介/抖音文案。
+
+格式以《儿歌视频搬运与合集规范》第3节为准，与现脚本输出一致。
+"""
+
+from __future__ import annotations
+
+from typing import Iterable, Optional
+
+PARTITION_ID = 27  # B站 动画-综合
+TAGS_EN = ["英文儿歌", "儿歌合集", "中文字幕", "英语启蒙", "早教", "亲子"]
+TAGS_ZH = ["中文儿歌", "儿歌合集", "童谣", "早教", "亲子", "磨耳朵"]
+# 抖音最多 5 个话题，每个话题名后加空格才识别
+DOUYIN_TOPICS_EN = ["#英文儿歌 ", "#英语启蒙 ", "#儿歌合集 ", "#早教 ", "#磨耳朵 "]
+DOUYIN_TOPICS_ZH = ["#中文儿歌 ", "#儿歌合集 ", "#童谣 ", "#早教 ", "#磨耳朵 "]
+
+DEFAULT_BRAND = "wekiz"  # 标题里的作者品牌名
+DEFAULT_AUTHOR = "wekiz song"  # 署名/转载来源里的作者名
+
+
+def fmt_ts(seconds: float) -> str:
+    s = int(round(seconds))
+    h, rem = divmod(s, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+def build_stem(language: str, total_seconds: float, episode_no: int, brand: str = DEFAULT_BRAND) -> str:
+    """视频名/目录名/文件名前缀：分钟数=实际时长四舍五入。"""
+    minutes = round(total_seconds / 60)
+    return f"{language}儿歌合集｜{brand} 经典启蒙儿歌{minutes}分钟超长版 第{episode_no}期"
+
+
+def build_title(language: str, total_seconds: float, episode_no: int, brand: str = DEFAULT_BRAND) -> str:
+    """B站标题：英文期加「中文字幕」。"""
+    title = build_stem(language, total_seconds, episode_no, brand)
+    if language == "英文":
+        title += " 中文字幕"
+    return title
+
+
+def tags_for(language: str) -> list[str]:
+    return list(TAGS_EN if language == "英文" else TAGS_ZH)
+
+
+def douyin_topics(language: str) -> list[str]:
+    return list(DOUYIN_TOPICS_EN if language == "英文" else DOUYIN_TOPICS_ZH)
+
+
+def douyin_caption(title: str, language: str) -> str:
+    """抖音文案：标题 + 5 个话题（每个话题后带空格，包括最后一个）。"""
+    return f"{title}\n{''.join(douyin_topics(language))}"
+
+
+def bili_source(author: str = DEFAULT_AUTHOR) -> str:
+    """B站转载来源：必须非空（空报 21021），纯文本。"""
+    author = (author or "").strip()
+    if not author:
+        raise ValueError("转载来源作者为空，B站会报 21021「稿件转载来源不能为空」")
+    return f"{author}（CC BY授权）"
+
+
+def attribution(author: str = DEFAULT_AUTHOR) -> str:
+    author = (author or "").strip()
+    if not author:
+        raise ValueError("署名作者为空")
+    return f"原视频：{author}，依 CC BY 授权转载。"
+
+
+def build_chapters(items: Iterable[dict]) -> list[dict]:
+    """按编排顺序算章节时间轴。items 每项需含 name、duration。"""
+    chapters = []
+    offset = 0.0
+    for item in items:
+        chapters.append(
+            {
+                "start": offset,
+                "timestamp": fmt_ts(offset),
+                "name": item["name"],
+                "video_id": item.get("video_id", ""),
+                "duration": float(item["duration"]),
+            }
+        )
+        offset += float(item["duration"])
+    return chapters
+
+
+def build_metadata(
+    *,
+    episode_no: int,
+    language: str,
+    items: list[dict],
+    author: str = DEFAULT_AUTHOR,
+    brand: str = DEFAULT_BRAND,
+    video_path: str = "",
+    cover_path: str = "",
+    cover_vertical_path: str = "",
+    total_seconds: Optional[float] = None,
+) -> dict:
+    """组装一期 metadata（与现脚本 -metadata.json 字段兼容，另加 source）。"""
+    chapters = build_chapters(items)
+    total = (
+        float(total_seconds)
+        if total_seconds is not None
+        else sum(float(i["duration"]) for i in items)
+    )
+    title = build_title(language, total, episode_no, brand)
+    stem = build_stem(language, total, episode_no, brand)
+    description = (
+        "\n".join(f"{c['timestamp']} {c['name']}" for c in chapters)
+        + "\n\n"
+        + attribution(author)
+    )
+    return {
+        "episode": episode_no,
+        "title": title,
+        "stem": stem,
+        "description": description,
+        "language": language,
+        "tags": tags_for(language),
+        "partition_id": PARTITION_ID,
+        "source": bili_source(author),
+        "author": author,
+        "video_path": video_path,
+        "cover_path": cover_path,
+        "cover_vertical_path": cover_vertical_path,
+        "duration": total,
+        "chapters": chapters,
+        "video_ids": [i.get("video_id", "") for i in items],
+        "douyin_caption": douyin_caption(title, language),
+    }
+
+
+def posting_info_text(meta: dict) -> str:
+    """投稿信息.txt 内容（与现脚本格式一致）。"""
+    import os
+
+    def base(p: str) -> str:
+        return os.path.basename(p) if p else ""
+
+    return (
+        f"标题：{meta['title']}\n"
+        f"分类：动画-综合（分区ID {meta['partition_id']}）\n"
+        f"标签：{', '.join(meta['tags'])}\n"
+        f"转载来源：{meta['source']}\n"
+        f"视频：{base(meta.get('video_path', ''))}\n"
+        f"横版封面：{base(meta.get('cover_path', ''))}\n"
+        f"竖版封面：{base(meta.get('cover_vertical_path', ''))}\n\n"
+        f"简介：\n{meta['description']}\n\n"
+        f"抖音文案：\n{meta['douyin_caption']}\n"
+    )
