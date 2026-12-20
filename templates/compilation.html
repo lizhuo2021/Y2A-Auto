@@ -71,8 +71,35 @@
   .comp-plan-foot { display:flex; gap:.5rem; padding:.75rem 1rem; border-top:1px solid #e9ecef; }
   .comp-plan-foot .btn-primary, .comp-plan-foot .btn-success { flex:1 1 0; font-weight:600; }
 
-  .comp-episodes td .btn { white-space:nowrap; }
-  .comp-cover-thumb { width:96px; border-radius:.25rem; }
+  /* 往期列表：固定列宽不换行，标题弹性，状态徽标，封面缩略图，操作收纳一行 */
+  .comp-episodes { table-layout:fixed; min-width:920px; margin-bottom:0; }
+  .comp-episodes th, .comp-episodes td { vertical-align:middle; padding:.6rem .75rem; }
+  .comp-episodes thead th { white-space:nowrap; color:#495057; font-size:.85rem;
+    border-bottom:2px solid #dee2e6; background:#f8f9fa; }
+  .comp-episodes tbody tr { height:5.25rem; }
+  .comp-episodes tbody tr:hover { background:#eef5ff; }
+  .comp-ep-nowrap { white-space:nowrap; }
+  .comp-ep-no { font-weight:600; white-space:nowrap; }
+  .comp-ep-lang { display:inline-block; padding:.2em .6em; border-radius:999px;
+    background:#e9ecef; color:#495057; font-size:.8rem; white-space:nowrap; }
+  .comp-ep-title { font-weight:500; line-height:1.4; word-break:break-word; }
+  .comp-ep-sub { display:block; margin-top:.2rem; font-size:.78rem; }
+  .comp-ep-status { display:inline-flex; align-items:center; gap:.35rem; padding:.3em .7em;
+    border-radius:999px; font-size:.8rem; font-weight:600; white-space:nowrap; }
+  .comp-ep-status .spinner-border { width:.75rem; height:.75rem; border-width:.12em; }
+  .comp-ep-bvid { display:block; margin-top:.25rem; color:#6c757d; font-size:.78rem;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .comp-cover-thumb { width:96px; height:72px; object-fit:cover; display:block;
+    border-radius:.375rem; border:1px solid #dee2e6; background:#f8f9fa; }
+  .comp-cover-empty { width:96px; height:72px; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; gap:.15rem; border-radius:.375rem;
+    border:1px dashed #ced4da; background:#f8f9fa; color:#adb5bd; font-size:.75rem; }
+  .comp-cover-empty i { font-size:1.25rem; }
+  .comp-ep-ops { display:flex; align-items:center; gap:.4rem; flex-wrap:nowrap; }
+  .comp-ep-ops .btn { white-space:nowrap; }
+  .comp-ep-ops .dropdown-menu { font-size:.875rem; }
+  .comp-ep-ops .dropdown-item.disabled { color:#adb5bd; pointer-events:none; }
+  .comp-ep-ops label.dropdown-item { cursor:pointer; margin:0; }
 
   /* macOS 式通知横幅：右上角固定定位，不占文档流，页面不跳动 */
   .comp-toasts { position:fixed; top:1rem; right:1rem; z-index:2000; display:flex;
@@ -187,9 +214,15 @@
     <div class="card-header"><i class="bi bi-archive"></i> 往期列表与成品</div>
     <div class="card-body">
         <div class="table-responsive">
-            <table class="table table-striped align-middle comp-episodes">
+            <table class="table align-middle comp-episodes">
+                <colgroup>
+                    <col style="width:4.5rem"><col style="width:4.75rem"><col>
+                    <col style="width:7.5rem"><col style="width:7.5rem"><col style="width:15rem">
+                </colgroup>
                 <thead><tr>
-                    <th>期</th><th>语言</th><th>标题</th><th>状态</th><th>封面</th><th>操作</th>
+                    <th class="comp-ep-nowrap">期</th><th class="comp-ep-nowrap">语言</th><th>标题</th>
+                    <th class="comp-ep-nowrap">状态</th><th class="comp-ep-nowrap">封面</th>
+                    <th class="comp-ep-nowrap">操作</th>
                 </tr></thead>
                 <tbody id="episodeRows"></tbody>
             </table>

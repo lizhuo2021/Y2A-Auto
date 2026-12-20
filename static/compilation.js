@@ -289,6 +289,25 @@
     renderPlan();
   }
 
+  // 往期状态：中文徽标（颜色区分），未知状态原样显示
+  const EP_STATUS = {
+    planned: { label: '已计划', cls: 'bg-secondary bg-opacity-10 text-secondary border border-secondary-subtle' },
+    building: { label: '合成中', cls: 'bg-primary bg-opacity-10 text-primary border border-primary-subtle', spin: true },
+    built: { label: '待投稿', cls: 'bg-warning bg-opacity-10 text-warning-emphasis border border-warning-subtle' },
+    uploading: { label: '投稿中', cls: 'bg-primary bg-opacity-10 text-primary border border-primary-subtle', spin: true },
+    published: { label: '已投稿', cls: 'bg-success bg-opacity-10 text-success border border-success-subtle' },
+    failed: { label: '合成失败', cls: 'bg-danger bg-opacity-10 text-danger border border-danger-subtle' },
+  };
+  const epStatusMeta = (status) => EP_STATUS[status]
+    || { label: status || '-', cls: 'bg-secondary bg-opacity-10 text-secondary border border-secondary-subtle' };
+  const epStatusBadge = (status) => {
+    const m = epStatusMeta(status);
+    return `<span class="comp-ep-status ${m.cls}">`
+      + (m.spin ? '<span class="spinner-border" role="status" aria-hidden="true"></span>' : '')
+      + `${esc(m.label)}</span>`;
+  };
+  const coverPlaceholder = '<span class="comp-cover-empty"><i class="bi bi-image"></i>无封面</span>';
+
   async function loadEpisodes() {
     const data = await api('/compilation/api/episodes');
     const tbody = $('episodeRows');
@@ -298,30 +317,31 @@
       if (ep.status === 'building') building = true;
       const tr = document.createElement('tr');
       const pending = ep.language === '英文' && ep.subtitle_status === 'pending';
-      tr.innerHTML = `<td>第${ep.episode}期</td><td>${ep.language}</td>
-        <td>${ep.title || ''}${pending ? ' <span class="badge bg-warning text-dark">中文字幕 pending，禁止投稿</span>' : ''}
-        ${ep.error_message ? `<br><small class="text-danger">${ep.error_message}</small>` : ''}</td>
-        <td>${ep.status}${ep.bvid ? `<br><small>${ep.bvid}</small>` : ''}</td>
-        <td>${ep.output_dir ? `<img src="/compilation/api/episodes/${ep.episode}/cover/horizontal"
-              style="width:96px" alt="横版封面" onerror="this.remove()">` : ''}</td>`;
+      tr.innerHTML = `<td class="comp-ep-no">第${ep.episode}期</td>
+        <td class="comp-ep-nowrap"><span class="comp-ep-lang">${esc(ep.language || '-')}</span></td>
+        <td><span class="comp-ep-title">${esc(ep.title || '')}</span>
+        ${pending ? '<span class="comp-ep-sub"><span class="badge bg-warning text-dark">中文字幕未完成，禁止投稿</span></span>' : ''}
+        ${ep.error_message ? `<span class="comp-ep-sub text-danger">${esc(ep.error_message)}</span>` : ''}</td>
+        <td class="comp-ep-nowrap">${epStatusBadge(ep.status)}${ep.bvid ? `<span class="comp-ep-bvid">${esc(ep.bvid)}</span>` : ''}</td>
+        <td>${ep.output_dir ? `<img class="comp-cover-thumb" src="/compilation/api/episodes/${ep.episode}/cover/horizontal" alt="第${ep.episode}期横版封面" loading="lazy">` : coverPlaceholder}</td>`;
+      const coverImg = tr.querySelector('.comp-cover-thumb');
+      if (coverImg) coverImg.onerror = () => { coverImg.outerHTML = coverPlaceholder; };
+      // 操作收纳：主按钮 详情/编辑 + 投稿，其余进「更多」下拉，一行整齐
       const ops = document.createElement('td');
+      const opsBox = document.createElement('div');
+      opsBox.className = 'comp-ep-ops';
+      ops.appendChild(opsBox);
       const mkBtn = (text, cls, fn, disabled) => {
         const b = document.createElement('button');
-        b.className = `btn btn-sm ${cls} me-1 mb-1`;
+        b.className = `btn btn-sm ${cls}`;
         b.textContent = text;
         b.disabled = !!disabled;
         b.onclick = fn;
-        ops.appendChild(b);
+        opsBox.appendChild(b);
+        return b;
       };
       mkBtn('详情/编辑', 'btn-primary', () => openDetail(ep.episode));
-      mkBtn(ep.status === 'published' ? '曲目只读' : '载入编排', 'btn-outline-dark',
-        () => loadPlan(ep.episode), ep.status === 'published' || ep.status === 'building');
-      mkBtn('投稿信息', 'btn-outline-primary', async () => {
-        const info = await api(`/compilation/api/episodes/${ep.episode}/posting-info`);
-        $('postingInfoText').textContent = info.posting_info;
-        $('postingInfoBox').classList.remove('d-none');
-      });
-      mkBtn('投稿', 'btn-success', async () => {
+      mkBtn('投稿', ep.can_publish ? 'btn-success' : 'btn-outline-success', async () => {
         if (!confirm(`确认投稿第${ep.episode}期？请先核对投稿信息。`)) return;
         try {
           const r = await api(`/compilation/api/episodes/${ep.episode}/publish`, { method: 'POST', body: '{}' });
@@ -329,14 +349,43 @@
           loadEpisodes();
         } catch (e) { showToast(e.message); }
       }, !ep.can_publish);
-      mkBtn('标已投稿', 'btn-outline-secondary', async () => {
+      const dropdown = document.createElement('div');
+      dropdown.className = 'dropdown';
+      dropdown.innerHTML = `<button class="btn btn-sm btn-outline-secondary dropdown-toggle"
+          type="button" data-bs-toggle="dropdown" aria-expanded="false">更多</button>
+        <ul class="dropdown-menu dropdown-menu-end"></ul>`;
+      const menu = dropdown.querySelector('.dropdown-menu');
+      const mkItem = (text, fn, disabled) => {
+        const li = document.createElement('li');
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `dropdown-item${disabled ? ' disabled' : ''}`;
+        b.textContent = text;
+        b.disabled = !!disabled;
+        b.onclick = fn;
+        li.appendChild(b);
+        menu.appendChild(li);
+      };
+      mkItem(ep.status === 'published' ? '曲目只读' : '载入编排',
+        () => loadPlan(ep.episode), ep.status === 'published' || ep.status === 'building');
+      mkItem('投稿信息', async () => {
+        const info = await api(`/compilation/api/episodes/${ep.episode}/posting-info`);
+        $('postingInfoText').textContent = info.posting_info;
+        $('postingInfoBox').classList.remove('d-none');
+        $('postingInfoBox').scrollIntoView({ behavior: 'smooth' });
+      });
+      mkItem('标已投稿', async () => {
         await api(`/compilation/api/episodes/${ep.episode}/mark-published`,
           { method: 'POST', body: JSON.stringify({ bvid: '' }) });
         loadEpisodes();
       }, ep.status === 'published');
+      const divider = document.createElement('li');
+      divider.innerHTML = '<hr class="dropdown-divider">';
+      menu.appendChild(divider);
       ['horizontal', 'vertical'].forEach((orientation) => {
+        const li = document.createElement('li');
         const label = document.createElement('label');
-        label.className = 'btn btn-sm btn-outline-info me-1 mb-1';
+        label.className = 'dropdown-item';
         label.textContent = orientation === 'horizontal' ? '换横版封面' : '换竖版封面';
         const input = document.createElement('input');
         input.type = 'file';
@@ -352,8 +401,10 @@
           else { showToast('封面已替换', 'success'); loadEpisodes(); }
         };
         label.appendChild(input);
-        ops.appendChild(label);
+        li.appendChild(label);
+        menu.appendChild(li);
       });
+      opsBox.appendChild(dropdown);
       tr.appendChild(ops);
       tbody.appendChild(tr);
     });
@@ -386,7 +437,7 @@
       const ep = d.episode; const meta = d.metadata;
       $('episodeDetailBox').classList.remove('d-none');
       $('detailTitle').textContent = `第${epNo}期详情/编辑（${ep.language}）`;
-      $('detailStatus').textContent = ep.status + (ep.bvid ? ` · ${ep.bvid}` : '');
+      $('detailStatus').textContent = epStatusMeta(ep.status).label + (ep.bvid ? ` · ${ep.bvid}` : '');
       $('detailReadonlyAlert').classList.toggle('d-none', ep.status !== 'published');
       $('metaTitle').value = meta.title || '';
       $('metaPartition').value = meta.partition_id ?? '';
