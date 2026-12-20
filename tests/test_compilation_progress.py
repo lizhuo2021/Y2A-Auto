@@ -83,6 +83,7 @@ class BuilderProgressTest(unittest.TestCase):
                 downloader=downloader, merger=merger, prober=lambda p: 120.0,
                 cover_maker=lambda v, h, vv: (open(h, "wb").write(b"j"),
                                               open(vv, "wb").write(b"j")),
+                zh_subtitles=True,
                 subtitle_processor=EnglishSubtitleProcessor(translator=translator),
                 progress_callback=lambda stage, pct, detail: events.append(
                     (stage, pct, detail)),

@@ -20,7 +20,7 @@ from modules.compilation import (
 )
 from modules.compilation.catalog import PoolItem, build_pool, verify_license
 from modules.compilation.cover import CoverSizeError, validate_cover_size
-from modules.compilation.metadata import bili_source
+from modules.compilation.metadata import bili_source, tags_for
 
 
 def item(vid, category, duration=120.0, cc_by=True):
@@ -95,11 +95,17 @@ class MetadataTests(unittest.TestCase):
             "中文儿歌合集｜wekiz 经典启蒙儿歌31分钟超长版 第1期",
         )
 
-    def test_title_en_adds_zh_subtitle_and_rounds_minutes(self):
-        # 39分29秒 -> 39 分钟；39分31秒 -> 40 分钟
+    def test_title_en_no_subtitle_suffix_by_default_and_rounds_minutes(self):
+        # 中文字幕默认不处理：标题/标签不带「中文字幕」；39分29秒->39，39分31秒->40
         self.assertIn("39分钟", build_title("英文", 39 * 60 + 29, 2))
         title = build_title("英文", 39 * 60 + 31, 2)
-        self.assertEqual(title, "英文儿歌合集｜wekiz 经典启蒙儿歌40分钟超长版 第2期 中文字幕")
+        self.assertEqual(title, "英文儿歌合集｜wekiz 经典启蒙儿歌40分钟超长版 第2期")
+        self.assertNotIn("中文字幕", tags_for("英文"))
+        # 开关开时恢复旧格式
+        self.assertEqual(
+            build_title("英文", 39 * 60 + 31, 2, zh_subtitles=True),
+            "英文儿歌合集｜wekiz 经典启蒙儿歌40分钟超长版 第2期 中文字幕")
+        self.assertIn("中文字幕", tags_for("英文", zh_subtitles=True))
 
     def test_douyin_caption_five_topics_each_trailing_space(self):
         caption = douyin_caption("标题", "中文")
@@ -233,6 +239,21 @@ class StateTests(unittest.TestCase):
             self.assertTrue(st.license_cache()["a"]["cc_by"])
             eps = st.get_episodes()
             self.assertEqual(eps[0]["video_ids"], ["a"])
+
+    def test_legacy_pending_migrated_to_skipped(self):
+        # 存量英文期 pending（如第2期）开关关时启动迁移为 skipped
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "compilation.db")
+            with CompilationState(db) as st:
+                st.upsert_episode({
+                    "episode": 2, "language": "英文", "status": "built",
+                    "title": "英文儿歌合集｜wekiz 经典启蒙儿歌31分钟超长版 第2期 中文字幕",
+                    "subtitle_status": "pending", "items": []})
+            with CompilationState(db) as st:
+                ep = st.get_episode(2)
+                self.assertEqual(ep["subtitle_status"], "skipped")
+                # 已生成标题不强制改，页面可编辑
+                self.assertIn("中文字幕", ep["title"])
 
 
 class CoverTests(unittest.TestCase):

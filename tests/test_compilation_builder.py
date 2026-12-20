@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import unittest
+import unittest.mock
 
 from modules.compilation.builder import (
     BuildDeps,
@@ -89,18 +90,43 @@ class TestBuildEpisode(unittest.TestCase):
                 build_episode(BuildRequest(episode_no=1, language="中文", items=items,
                                            output_root=tmp), deps=fake.deps())
 
-    def test_english_subtitle_pending_not_faked(self):
+    def test_english_subtitle_skipped_by_default(self):
+        # 默认不处理中文字幕：skipped、标题/标签无「中文字幕」、可投稿
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeDeps(tmp)
+            called = []
+            result = build_episode(
+                BuildRequest(episode_no=1, language="英文",
+                             items=_items(3, category="English single"), output_root=tmp),
+                deps=fake.deps(subtitle_processor=lambda *a: called.append(a)),
+            )
+            self.assertEqual(result.subtitle_status, "skipped")
+            self.assertEqual(called, [])  # 处理器不被调用
+            meta = json.load(open(result.metadata_path, encoding="utf-8"))
+            self.assertNotIn("中文字幕", meta["title"])
+            self.assertNotIn("中文字幕", meta["tags"])
+
+            class FakeUploader:
+                def upload_video(self, **kw):
+                    return True, {"bvid": "BVskip"}
+            self.assertEqual(
+                publish_episode(result.metadata_path, uploader=FakeUploader()),
+                "BVskip")
+
+    def test_english_subtitle_pending_blocks_when_switch_on(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake = FakeDeps(tmp)
             result = build_episode(
                 BuildRequest(episode_no=1, language="英文",
                              items=_items(3, category="English single"), output_root=tmp),
-                deps=fake.deps(),
+                deps=fake.deps(zh_subtitles=True),
             )
             self.assertEqual(result.subtitle_status, "pending")
-            # pending 时拒绝投稿
-            with self.assertRaises(BuildError):
-                publish_episode(result.metadata_path, uploader=object())
+            # 开关开且 pending 时拒绝投稿（env 同步开）
+            with unittest.mock.patch.dict(os.environ,
+                                          {"COMPILATION_ZH_SUBTITLES": "1"}):
+                with self.assertRaises(BuildError):
+                    publish_episode(result.metadata_path, uploader=object())
 
     def test_publish_explicit_with_fake_uploader(self):
         with tempfile.TemporaryDirectory() as tmp:

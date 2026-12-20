@@ -14,6 +14,7 @@ import sqlite3
 from datetime import datetime
 from typing import Iterable, Optional
 
+from .metadata import zh_subtitles_enabled
 from .progress import make_progress, parse_progress_json
 
 EPISODE_STATUSES = ("planned", "building", "built", "uploading", "published", "failed")
@@ -128,6 +129,11 @@ class CompilationState:
         for col in ("description", "exclusion_reason"):
             if col not in pool_cols:
                 c.execute(f"ALTER TABLE compilation_pool ADD COLUMN {col} TEXT DEFAULT ''")
+        # 中文字幕开关关：存量英文期 pending 迁移为 skipped，可直接投稿
+        if not zh_subtitles_enabled():
+            c.execute(
+                "UPDATE compilation_episodes SET subtitle_status='skipped' "
+                "WHERE language='英文' AND subtitle_status='pending'")
         c.commit()
 
     # ---- episodes ----

@@ -86,6 +86,7 @@ class SubtitleProcessorTest(unittest.TestCase):
             prober=lambda p: 120.0,
             cover_maker=lambda v, h, vv: (open(h, "wb").write(b"j"),
                                           open(vv, "wb").write(b"j")),
+            zh_subtitles=True,
             subtitle_processor=EnglishSubtitleProcessor(translator=fake_translator),
         )
         result = build_episode(BuildRequest(

@@ -7,10 +7,10 @@
 - 投稿：modules.bilibili_uploader.BilibiliUploader（转载、source 非空）
 - CC BY 核验 fetcher：容器内直接调 yt-dlp（旧脚本是 docker exec 自调用，这里去掉那层）
 
-英文期中文字幕：subtitle_* 链路依赖任务级配置（翻译模型/质检/样式），
-具体实现见 subtitles.EnglishSubtitleProcessor（阶段4：合并->翻译->烧录）；
-未注入处理器时英文期照常合成但在结果里标 subtitle_status='pending'，
-不假装已有中文字幕（标题仍按规范带「中文字幕」，投稿前须确认）。
+英文期中文字幕：开关 COMPILATION_ZH_SUBTITLES 默认关——不翻译/不烧录，
+subtitle_status='skipped'，标题/标签不带「中文字幕」，靠 B站 AI 字幕；
+开关开时走 subtitles.EnglishSubtitleProcessor（合并->翻译->烧录），
+未注入处理器标 'pending' 并拦截投稿。字幕代码保留，可恢复。
 
 投稿必须显式调用 publish_episode，build_episode 永不投稿。
 """
@@ -30,7 +30,8 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional, Protocol
 
 from .catalog import LANG_OF_CATEGORY, detect_language_exclusion
-from .metadata import build_metadata, build_stem, posting_info_text
+from .metadata import (build_metadata, build_stem, initial_subtitle_status,
+                       posting_info_text, zh_subtitles_enabled)
 from .planner import validate_plan_language
 from .progress import FfmpegProgressParser, clamp_percent
 
@@ -73,7 +74,7 @@ class BuildResult:
     metadata_path: str
     posting_info_path: str
     total_duration: float
-    subtitle_status: str = "not_needed"  # not_needed / pending / done
+    subtitle_status: str = "not_needed"  # not_needed / skipped / pending / done
     subtitle_report: dict = field(default_factory=dict)  # 字幕覆盖/缺失记录（阶段4）
     bvid: Optional[str] = None
 
@@ -94,17 +95,22 @@ class BuildDeps:
     prober: Optional[Callable[[str], float]] = None  # 路径 -> 时长秒
     cover_maker: Optional[Callable[[str, str, str], None]] = None  # (视频, 横版路径, 竖版路径)
     subtitle_processor: Optional[SubtitleProcessor] = None
+    zh_subtitles: Optional[bool] = None  # None=读开关 COMPILATION_ZH_SUBTITLES（默认关）
     progress_callback: Optional[Callable[[str, float, str], None]] = None
 
 
 # ---------------------------------------------------------------- 进度上报
 
 # 整期进度权重：核验 0-5（routes 上报），其余阶段在此映射
-_WEIGHTS = {
-    # language: (download, subtitle, merge) 各阶段 (起, 止)
-    "英文": {"download": (5, 35), "subtitle": (35, 50), "merge": (50, 95)},
-    "中文": {"download": (5, 45), "subtitle": (45, 45), "merge": (45, 95)},
-}
+# 各阶段 (起, 止)；字幕关时英文期同中文期，翻译占比并入下载/合并
+_WEIGHTS_NO_SUBTITLE = {"download": (5, 45), "subtitle": (45, 45), "merge": (45, 95)}
+_WEIGHTS_ZH_SUBTITLES = {"download": (5, 35), "subtitle": (35, 50), "merge": (50, 95)}
+
+
+def _weights(language: str, zh_subtitles: bool) -> dict:
+    if language == "英文" and zh_subtitles:
+        return _WEIGHTS_ZH_SUBTITLES
+    return _WEIGHTS_NO_SUBTITLE
 
 
 def _report(cb, stage: str, percent: float, detail: str = "") -> None:
@@ -116,8 +122,9 @@ def _report(cb, stage: str, percent: float, detail: str = "") -> None:
         logger.debug("进度上报失败", exc_info=True)
 
 
-def _stage_percent(language: str, stage: str, local_percent: float) -> float:
-    lo, hi = _WEIGHTS.get(language, _WEIGHTS["中文"])[stage]
+def _stage_percent(language: str, stage: str, local_percent: float,
+                   zh_subtitles: bool = False) -> float:
+    lo, hi = _weights(language, zh_subtitles)[stage]
     return lo + (hi - lo) * clamp_percent(local_percent) / 100
 
 
@@ -376,6 +383,7 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
     if language != request.language:
         raise BuildError(f"期语言不一致：编排为{language}，请求为{request.language}")
 
+    zh_subtitles = zh_subtitles_enabled(deps.zh_subtitles)
     downloader = deps.downloader or default_downloader
     prober = deps.prober or probe_duration
     cb = deps.progress_callback or request.progress_callback
@@ -386,11 +394,12 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
         name = item.get("name") or item.get("title") or item.get("video_id", "")
         detail = f"下载第{idx + 1}/{n}首 {name}"
         _report(cb, "download",
-                _stage_percent(language, "download", idx / n * 100), detail)
+                _stage_percent(language, "download", idx / n * 100, zh_subtitles), detail)
 
         def _dl_progress(percent, idx=idx, detail=detail):
             _report(cb, "download", _stage_percent(
-                language, "download", (idx + clamp_percent(percent) / 100) / n * 100),
+                language, "download", (idx + clamp_percent(percent) / 100) / n * 100,
+                zh_subtitles),
                 detail)
 
         dl = _call_with_progress(downloader, (item,), _dl_progress)
@@ -402,7 +411,7 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
         item["duration"] = actual
         item.setdefault("name", item.get("title") or item.get("video_id", ""))
         _report(cb, "download",
-                _stage_percent(language, "download", (idx + 1) / n * 100),
+                _stage_percent(language, "download", (idx + 1) / n * 100, zh_subtitles),
                 f"已下载 {idx + 1}/{n} 首")
 
     total = sum(float(i["duration"]) for i in items)
@@ -412,19 +421,20 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
     work_dir = request.work_dir or os.path.join(output_dir, ".work")
     os.makedirs(work_dir, exist_ok=True)
 
-    # 英文期中文字幕（可插拔；未注入则 pending，不假装完成）
+    # 英文期中文字幕：开关关=跳过翻译/烧录（skipped）；开=可插拔处理器，未注入 pending
     subtitle_srt = None
-    subtitle_status = "not_needed"
+    subtitle_status = initial_subtitle_status(language, zh_subtitles)
     subtitle_report: dict = {}
-    if language == "英文":
-        subtitle_status = "pending"
+    if language == "英文" and zh_subtitles:
         if deps.subtitle_processor is not None:
-            _report(cb, "subtitle", _stage_percent(language, "subtitle", 0),
+            _report(cb, "subtitle",
+                    _stage_percent(language, "subtitle", 0, zh_subtitles),
                     "准备字幕翻译")
 
             def _sub_progress(percent, detail="翻译字幕"):
                 _report(cb, "subtitle",
-                        _stage_percent(language, "subtitle", percent), detail)
+                        _stage_percent(language, "subtitle", percent, zh_subtitles),
+                        detail)
 
             subtitle_srt = _call_with_progress(
                 deps.subtitle_processor, (items, downloads, work_dir), _sub_progress)
@@ -438,10 +448,12 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
     inputs = [d["video_path"] for d in downloads]
     merge_stage = "merge_burn" if subtitle_srt else "merge"
     merge_detail = ("合并并烧录中文字幕" if subtitle_srt else "合并视频")
-    _report(cb, merge_stage, _stage_percent(language, "merge", 0), merge_detail)
+    _report(cb, merge_stage,
+            _stage_percent(language, "merge", 0, zh_subtitles), merge_detail)
 
     def _merge_progress(percent):
-        _report(cb, merge_stage, _stage_percent(language, "merge", percent),
+        _report(cb, merge_stage,
+                _stage_percent(language, "merge", percent, zh_subtitles),
                 f"{merge_detail} {clamp_percent(percent):.0f}%")
 
     if deps.merger is not None:
@@ -449,7 +461,8 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
     else:
         merge_videos(inputs, video_path, subtitle_srt=subtitle_srt,
                      progress_callback=_merge_progress, total_duration=total)
-    _report(cb, merge_stage, _stage_percent(language, "merge", 100), "合并完成")
+    _report(cb, merge_stage,
+            _stage_percent(language, "merge", 100, zh_subtitles), "合并完成")
     if not os.path.exists(video_path):
         raise BuildError(f"合成产物不存在: {video_path}")
 
@@ -464,6 +477,7 @@ def build_episode(request: BuildRequest, deps: Optional[BuildDeps] = None) -> Bu
         author=request.author, brand=request.brand,
         video_path=video_path, cover_path=cover_path,
         cover_vertical_path=cover_vertical_path, total_seconds=total,
+        zh_subtitles=zh_subtitles,
     )
     meta["subtitle_status"] = subtitle_status
     if subtitle_srt and os.path.exists(subtitle_srt):
@@ -501,7 +515,9 @@ def publish_episode(metadata_path: str, *, uploader=None, cookie_file: str = "")
         meta = json.load(f)
     if not (meta.get("source") or "").strip():
         raise BuildError("转载来源为空，拒绝投稿（B站报 21021）")
-    if meta.get("language") == "英文" and meta.get("subtitle_status") == "pending":
+    # 开关关时 pending 是存量状态（已迁移 skipped），不拦截；开关开才拦
+    if zh_subtitles_enabled() and meta.get("language") == "英文" \
+            and meta.get("subtitle_status") == "pending":
         raise BuildError("英文期中文字幕未完成（subtitle_status=pending），拒绝投稿")
     if uploader is None:
         from ..bilibili_uploader import BilibiliUploader

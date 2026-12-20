@@ -18,7 +18,7 @@ import sys
 from .builder import BuildDeps, BuildRequest, build_episode, make_license_fetcher, publish_episode
 from .subtitles import EnglishSubtitleProcessor
 from .catalog import build_pool, get_author_pool, get_monitor_videos, verify_license
-from .metadata import build_title
+from .metadata import build_title, zh_subtitles_enabled
 from .planner import estimate_remaining, next_episode_number, plan_episode
 from .state import CompilationState
 
@@ -111,8 +111,11 @@ def main(argv=None) -> int:
             result = build_episode(BuildRequest(
                 episode_no=ep_no, language=plan["language"], items=items,
                 output_root=args.output_root, progress_callback=_progress,
-            ), deps=BuildDeps(subtitle_processor=EnglishSubtitleProcessor(
-                task_id=f"compilation-ep{ep_no}")))
+            ), deps=BuildDeps(
+                zh_subtitles=zh_subtitles_enabled(),
+                subtitle_processor=EnglishSubtitleProcessor(
+                    task_id=f"compilation-ep{ep_no}")
+                if zh_subtitles_enabled() else None))
         except Exception as e:
             state.update_episode_fields(ep_no, status="failed",
                                         error_message=str(e))
@@ -122,7 +125,9 @@ def main(argv=None) -> int:
                               "status": "built", "title": title,
                               "total_duration": result.total_duration,
                               "output_dir": result.output_dir,
-                              "video_path": result.video_path, "items": items})
+                              "video_path": result.video_path,
+                              "subtitle_status": result.subtitle_status,
+                              "items": items})
         print(f"合成完成: {result.output_dir} 字幕状态={result.subtitle_status}")
         if args.publish:
             bvid = publish_episode(result.metadata_path)

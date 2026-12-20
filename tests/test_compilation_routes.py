@@ -142,15 +142,24 @@ class CompilationRoutesTest(unittest.TestCase):
         eps = self.client.get("/compilation/api/episodes").get_json()["episodes"]
         self.assertEqual(eps[0]["status"], "published")
 
-    def test_english_subtitle_pending_blocks_publish(self):
-        self.client.post("/compilation/api/plan", json={"video_ids": ["en1"]})
+    def test_english_subtitle_skipped_can_publish(self):
+        # 默认不处理中文字幕：skipped，不拦截投稿；标题无「中文字幕」
+        plan = self.client.post("/compilation/api/plan",
+                                json={"video_ids": ["en1"]}).get_json()
+        self.assertNotIn("中文字幕", plan["title"])
         self.client.post("/compilation/api/episodes/1/build", json={})
         eps = self.client.get("/compilation/api/episodes").get_json()["episodes"]
-        self.assertEqual(eps[0]["subtitle_status"], "pending")
-        self.assertFalse(eps[0]["can_publish"])
+        self.assertEqual(eps[0]["subtitle_status"], "skipped")
+        self.assertTrue(eps[0]["can_publish"])
         resp = self.client.post("/compilation/api/episodes/1/publish", json={})
+        self.assertTrue(resp.get_json()["success"], resp.get_json())
+        # 重新翻译已禁用
+        resp = self.client.post("/compilation/api/episodes/1/retranslate", json={})
         self.assertEqual(resp.status_code, 400)
-        self.assertIn("pending", resp.get_json()["message"])
+        self.assertIn("不处理", resp.get_json()["message"])
+        d = self.client.get("/compilation/api/episodes/1").get_json()
+        self.assertFalse(d["subtitle"]["enabled"])
+        self.assertIn("B站AI字幕", d["subtitle"]["note"])
 
     def test_cover_replace_size_validation(self):
         self.client.post("/compilation/api/plan", json={"video_ids": ["zh1"]})

@@ -74,14 +74,15 @@
     if (plan.length) {
       const minutes = Math.round(total / 60);
       let title = `${lang}儿歌合集｜wekiz 经典启蒙儿歌${minutes}分钟超长版 第${episodeNo || '-'}期`;
-      if (lang === '英文') title += ' 中文字幕';
+      if (lang === '英文' && window.COMPILATION_ZH_SUBTITLES) title += ' 中文字幕';
       $('planTitle').textContent = title;
       $('planSummary').textContent = `${plan.length}首 · 总时长 ${fmtDur(total)}`;
     } else {
       $('planTitle').textContent = '尚未选歌';
       $('planSummary').textContent = '';
     }
-    $('subtitlePendingAlert').classList.toggle('d-none', lang !== '英文');
+    $('subtitlePendingAlert').classList.toggle('d-none',
+      !(lang === '英文' && window.COMPILATION_ZH_SUBTITLES));
 
     const list = $('planList');
     list.innerHTML = '';
@@ -483,14 +484,23 @@
       $('coverVertical').src = d.covers.vertical
         ? `/compilation/api/episodes/${epNo}/cover/vertical${bust}` : '';
       const sub = d.subtitle;
-      $('subtitleInfo').innerHTML =
-        `状态：<strong>${sub.status || '-'}</strong>` +
-        (sub.total_tracks != null ? ` · 有字幕 ${sub.with_subtitle}/${sub.total_tracks} 首` : '') +
-        (sub.missing && sub.missing.length
-          ? `<br><span class="text-warning">缺字幕歌曲：${sub.missing.join(', ')}</span>` : '');
-      $('subtitleText').textContent = sub.zh_text || '（无中文字幕文件）';
-      $('retranslateBtn').disabled = ep.language !== '英文'
-        || ep.status === 'published' || ep.status === 'building';
+      if (!sub.enabled) {
+        // 中文字幕不处理，靠 B站 AI 字幕
+        $('subtitleInfo').innerHTML = '<span class="text-muted">不处理（B站AI字幕）</span>';
+        $('retranslateBtn').classList.add('d-none');
+        $('subtitleTextBox').classList.add('d-none');
+      } else {
+        $('subtitleInfo').innerHTML =
+          `状态：<strong>${sub.status || '-'}</strong>` +
+          (sub.total_tracks != null ? ` · 有字幕 ${sub.with_subtitle}/${sub.total_tracks} 首` : '') +
+          (sub.missing && sub.missing.length
+            ? `<br><span class="text-warning">缺字幕歌曲：${sub.missing.join(', ')}</span>` : '');
+        $('subtitleText').textContent = sub.zh_text || '（无中文字幕文件）';
+        $('retranslateBtn').classList.remove('d-none');
+        $('subtitleTextBox').classList.remove('d-none');
+        $('retranslateBtn').disabled = ep.language !== '英文'
+          || ep.status === 'published' || ep.status === 'building';
+      }
       $('pubBvid').value = ep.bvid || '';
       $('detailPublishBtn').disabled = !ep.can_publish;
       $('loadPlanBtn').disabled = !d.can_load_plan;

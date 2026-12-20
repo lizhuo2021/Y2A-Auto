@@ -33,7 +33,9 @@ from .catalog import (ALLOWED_CATEGORIES, build_pool,
                       normalize_author,
                       get_monitor_videos, sync_monitor_pool, verify_license)
 from .cover import COVER_SIZES, CoverSizeError, validate_cover_size
-from .metadata import build_metadata, build_title, posting_info_text, validate_metadata_edit
+from .metadata import (build_metadata, build_title, initial_subtitle_status,
+                       normalize_subtitle_status, posting_info_text,
+                       validate_metadata_edit, zh_subtitles_enabled)
 from .progress import annotate_stall
 from .planner import MixedLanguageError, next_episode_number, plan_episode, validate_plan_language
 from .state import CompilationState
@@ -107,9 +109,13 @@ def create_compilation_blueprint(
     license_fetcher: Optional[Callable] = None,
     cover_restorer: Optional[Callable] = None,
     run_async: bool = True,
+    zh_subtitles: Optional[bool] = None,  # None=读开关（默认关，不处理中文字幕）
 ) -> Blueprint:
     """创建合集 Blueprint。依赖可注入，便于单测用假数据。"""
     bp = Blueprint("compilation", __name__, url_prefix="/compilation")
+
+    def zh_subs() -> bool:
+        return zh_subtitles_enabled(zh_subtitles)
     guard = login_required or _default_login_required
     make_state = state_factory or (lambda: CompilationState())
 
@@ -190,9 +196,9 @@ def create_compilation_blueprint(
 
     def episode_view(ep: dict) -> dict:
         ep = dict(ep)
-        # 英文期字幕状态：库里没记时默认 pending，明确提示并禁止投稿
-        if ep.get("language") == "英文" and not ep.get("subtitle_status"):
-            ep["subtitle_status"] = "pending"
+        # 英文期字幕状态归一：开关关 pending/空->skipped 可投稿；开且空->pending
+        ep["subtitle_status"] = normalize_subtitle_status(
+            ep.get("language") or "", ep.get("subtitle_status") or "", zh_subs())
         ep["can_publish"] = (
             ep.get("status") == "built" and ep.get("subtitle_status") != "pending"
         )
@@ -218,7 +224,7 @@ def create_compilation_blueprint(
     @bp.route("/")
     @guard
     def index():
-        return render_template("compilation.html")
+        return render_template("compilation.html", zh_subtitles=zh_subs())
 
     # ---------------- API：候选池 ----------------
     @bp.route("/api/pool")
@@ -335,7 +341,8 @@ def create_compilation_blueprint(
             return jsonify({
                 "success": True, "episode": ep_no, "language": plan["language"],
                 "total_duration": plan["total_duration"],
-                "title": build_title(plan["language"], plan["total_duration"], ep_no),
+                "title": build_title(plan["language"], plan["total_duration"], ep_no,
+                                         zh_subtitles=zh_subs()),
                 "items": [_item_dict(i) for i in plan["items"]],
                 "unverified": plan["unverified"],
             })
@@ -390,11 +397,11 @@ def create_compilation_blueprint(
             if conflict:
                 return err(f"以下歌曲已被其他期占用: {conflict}")
             total = sum(float(i.get("duration") or 0) for i in items)
-            title = build_title(language, total, ep_no)
+            title = build_title(language, total, ep_no, zh_subtitles=zh_subs())
             state.upsert_episode({
                 "episode": ep_no, "language": language, "status": "planned",
                 "title": title, "total_duration": total,
-                "subtitle_status": "pending" if language == "英文" else "not_needed",
+                "subtitle_status": initial_subtitle_status(language, zh_subs()),
                 "error_message": "",
                 "items": [{"video_id": i["video_id"], "title": i.get("title", ""),
                            "category": i.get("category", ""), "language": language,
@@ -436,7 +443,7 @@ def create_compilation_blueprint(
         items = [{"video_id": t["video_id"], "name": t["title"],
                   "duration": t["duration"]} for t in ep["items"]]
         meta = build_metadata(episode_no=ep_no, language=ep["language"] or "中文",
-                              items=items)
+                              items=items, zh_subtitles=zh_subs())
         meta_path = _output_file(ep.get("output_dir") or "", "-metadata.json")
         if meta_path:
             try:
@@ -455,8 +462,10 @@ def create_compilation_blueprint(
                 pass
         if ep.get("title"):
             meta.setdefault("title", ep["title"])
-        meta["subtitle_status"] = ep.get("subtitle_status") or meta.get(
-            "subtitle_status") or ("pending" if ep["language"] == "英文" else "not_needed")
+        meta["subtitle_status"] = normalize_subtitle_status(
+            ep["language"] or "",
+            ep.get("subtitle_status") or meta.get("subtitle_status") or "",
+            zh_subs())
         return ep, meta
 
     def _write_metadata_files(ep: dict, meta: dict) -> list[str]:
@@ -484,6 +493,8 @@ def create_compilation_blueprint(
         if zh_path and os.path.exists(zh_path):
             zh_text = open(zh_path, encoding="utf-8", errors="replace").read()[:20000]
         return {
+            "enabled": zh_subs(),
+            "note": "" if zh_subs() else "不处理（B站AI字幕）",
             "status": meta.get("subtitle_status", ""),
             "missing": report.get("missing", []),
             "with_subtitle": report.get("with_subtitle"),
@@ -575,11 +586,14 @@ def create_compilation_blueprint(
                     raise RuntimeError(f"以下歌曲非 CC BY，已永久跳过，请重新编排: {bad}")
             runner = build_runner or (
                 lambda req: build_episode(req, deps=BuildDeps(
+                    zh_subtitles=zh_subs(),
                     subtitle_processor=EnglishSubtitleProcessor(
-                        task_id=f"compilation-ep{ep_no}"))))
+                        task_id=f"compilation-ep{ep_no}") if zh_subs() else None)))
             report("download", 5, "开始下载")
             result = runner(BuildRequest(episode_no=ep_no, language=ep["language"],
                                          items=items, progress_callback=report))
+            result.subtitle_status = normalize_subtitle_status(
+                ep["language"] or "", result.subtitle_status or "", zh_subs())
             if ep.get("metadata_json"):
                 # 人工编辑过的元数据在重合成后写回成品文件
                 _, merged = _metadata_for(state, ep_no)
@@ -658,7 +672,7 @@ def create_compilation_blueprint(
                 return err(f"第{ep_no}期不存在", 404)
             if ep.get("status") != "built":
                 return err(f"第{ep_no}期状态为 {ep.get('status')}，须 built 后确认投稿信息再投稿")
-            if ep["language"] == "英文" and (
+            if zh_subs() and ep["language"] == "英文" and (
                     ep.get("subtitle_status") == "pending"
                     or meta.get("subtitle_status") == "pending"):
                 return err("英文期中文字幕未完成（pending），禁止投稿")
@@ -799,6 +813,8 @@ def create_compilation_blueprint(
             ep = state.get_episode(ep_no)
             if ep is None:
                 return err(f"第{ep_no}期不存在", 404)
+            if not zh_subs():
+                return err("中文字幕不处理（B站AI字幕），无需重新翻译")
             if ep.get("language") != "英文":
                 return err("中文期不需要翻译字幕")
             if ep.get("status") in ("published", "building"):

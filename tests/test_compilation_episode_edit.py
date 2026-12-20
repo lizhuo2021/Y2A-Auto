@@ -171,7 +171,7 @@ class EpisodeEditTest(unittest.TestCase):
                              json={"unmark": True}).get_json()
         self.assertEqual(r["status"], "built")
 
-    def test_subtitle_detail_retranslate_and_cover_restore(self):
+    def test_subtitle_disabled_and_cover_restore(self):
         self.client.post("/compilation/api/plan", json={"video_ids": ["en1"]})
         # en1 被单条同步标记占用时计划会失败；先清同步表模拟未单发
         state = CompilationState(self.db)
@@ -181,12 +181,12 @@ class EpisodeEditTest(unittest.TestCase):
         self.client.post("/compilation/api/plan", json={"video_ids": ["en1"]})
         self.client.post("/compilation/api/episodes/1/build", json={})
         d = self.client.get("/compilation/api/episodes/1").get_json()
-        self.assertEqual(d["subtitle"]["status"], "done")
-        self.assertEqual(d["subtitle"]["missing"], ["enX"])
-        self.assertIn("一闪一闪", d["subtitle"]["zh_text"])
-        r = self.client.post("/compilation/api/episodes/1/retranslate",
-                             json={}).get_json()
-        self.assertTrue(r["success"], r)
+        # 中文字幕默认不处理：详情标 disabled，重新翻译被拒
+        self.assertFalse(d["subtitle"]["enabled"])
+        self.assertIn("B站AI字幕", d["subtitle"]["note"])
+        resp = self.client.post("/compilation/api/episodes/1/retranslate", json={})
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("不处理", resp.get_json()["message"])
         r = self.client.post(
             "/compilation/api/episodes/1/cover/horizontal/restore",
             json={}).get_json()

@@ -49,8 +49,12 @@ app.register_blueprint(create_compilation_blueprint(login_required=login_require
 
 ## 3. 配置确认（英文期字幕）
 
-- `YOUTUBE_AUTO_GENERATED_SUBTITLES_ENABLED` 必须开启，否则下载不带字幕、英文期合成会明确报错。
-- 字幕翻译沿用现有 `SUBTITLE_OPENAI_*`（DeepSeek）配置，不新增 key。
+- 中文字幕默认不处理（英文歌直接出英文，靠 B站 AI 字幕）：英文期
+  `subtitle_status=skipped`，标题/标签不带「中文字幕」，不拦截投稿；
+  存量 pending 期（如第2期）启动时自动迁移为 skipped。
+- 恢复字幕链路：环境变量 `COMPILATION_ZH_SUBTITLES=1`（代码保留未删）。
+  开启后 `YOUTUBE_AUTO_GENERATED_SUBTITLES_ENABLED` 必须开启，否则下载
+  不带字幕、英文期合成会明确报错；翻译沿用 `SUBTITLE_OPENAI_*` 配置。
 - 作者池 = YouTube 监控里配置的频道；wekiz 不在监控里就先加进去。
 
 ## 4. 导入旧 state 与存量池
@@ -71,7 +75,7 @@ docker exec y2a-auto python -m modules.compilation \
 - [ ] 打开 http://127.0.0.1:5050/compilation ，候选池能看到监控作者的歌
 - [ ] 拖放排序、增删歌曲，总时长/预计标题实时更新；混排被拦截
 - [ ] 合成一期英文期：成品五件套在 `~/Downloads/儿歌视频自媒体/<视频名>/`，
-      中文字幕已烧录（抽查画面），metadata 里 subtitle_status=done
+      metadata 里 subtitle_status=skipped（开字幕开关时为 done 且已烧录）
 - [ ] 封面替换横 1600×1200 / 竖 1200×1600 校验生效
 - [ ] 投稿信息复制：标题/分类27/标签/转载来源/抖音 5 话题带空格
 - [ ] 投稿一期，B站转载来源与分类无误；标 published 后已用歌曲不再入选

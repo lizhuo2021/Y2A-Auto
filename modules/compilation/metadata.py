@@ -6,10 +6,45 @@
 
 from __future__ import annotations
 
+import os
 from typing import Iterable, Optional
 
 PARTITION_ID = 27  # B站 动画-综合
-TAGS_EN = ["英文儿歌", "儿歌合集", "中文字幕", "英语启蒙", "早教", "亲子"]
+
+# 中文字幕开关：默认关（英文歌直接出英文，靠 B站 AI 字幕）；
+# 设环境变量 COMPILATION_ZH_SUBTITLES=1 恢复翻译/烧录链路（代码保留）。
+ZH_SUBTITLES_ENV = "COMPILATION_ZH_SUBTITLES"
+
+
+def zh_subtitles_enabled(value: Optional[bool] = None) -> bool:
+    """中文字幕是否处理。value 显式传入优先，否则读环境变量，默认关。"""
+    if value is not None:
+        return bool(value)
+    return os.environ.get(ZH_SUBTITLES_ENV, "").strip().lower() in (
+        "1", "true", "yes", "on")
+
+
+def initial_subtitle_status(language: str,
+                            zh_subtitles: Optional[bool] = None) -> str:
+    """新期字幕状态：英文期开关关=skipped（不处理），开=pending；中文期 not_needed。"""
+    if language != "英文":
+        return "not_needed"
+    return "pending" if zh_subtitles_enabled(zh_subtitles) else "skipped"
+
+
+def normalize_subtitle_status(language: str, status: str,
+                              zh_subtitles: Optional[bool] = None) -> str:
+    """存量状态归一：开关关时英文期 pending/空 -> skipped（可投稿，如第2期）。"""
+    if language == "英文" and not zh_subtitles_enabled(zh_subtitles) \
+            and status in ("", "pending"):
+        return "skipped"
+    if language == "英文" and zh_subtitles_enabled(zh_subtitles) and not status:
+        return "pending"
+    return status
+
+
+TAGS_EN = ["英文儿歌", "儿歌合集", "英语启蒙", "早教", "亲子"]
+TAGS_EN_ZH_SUBTITLES = ["英文儿歌", "儿歌合集", "中文字幕", "英语启蒙", "早教", "亲子"]
 TAGS_ZH = ["中文儿歌", "儿歌合集", "童谣", "早教", "亲子", "磨耳朵"]
 # 抖音最多 5 个话题，每个话题名后加空格才识别
 DOUYIN_TOPICS_EN = ["#英文儿歌 ", "#英语启蒙 ", "#儿歌合集 ", "#早教 ", "#磨耳朵 "]
@@ -32,16 +67,21 @@ def build_stem(language: str, total_seconds: float, episode_no: int, brand: str 
     return f"{language}儿歌合集｜{brand} 经典启蒙儿歌{minutes}分钟超长版 第{episode_no}期"
 
 
-def build_title(language: str, total_seconds: float, episode_no: int, brand: str = DEFAULT_BRAND) -> str:
-    """B站标题：英文期加「中文字幕」。"""
+def build_title(language: str, total_seconds: float, episode_no: int,
+                brand: str = DEFAULT_BRAND,
+                zh_subtitles: Optional[bool] = None) -> str:
+    """B站标题：仅中文字幕开关开时英文期加「中文字幕」后缀。"""
     title = build_stem(language, total_seconds, episode_no, brand)
-    if language == "英文":
+    if language == "英文" and zh_subtitles_enabled(zh_subtitles):
         title += " 中文字幕"
     return title
 
 
-def tags_for(language: str) -> list[str]:
-    return list(TAGS_EN if language == "英文" else TAGS_ZH)
+def tags_for(language: str, zh_subtitles: Optional[bool] = None) -> list[str]:
+    if language != "英文":
+        return list(TAGS_ZH)
+    return list(TAGS_EN_ZH_SUBTITLES if zh_subtitles_enabled(zh_subtitles)
+                else TAGS_EN)
 
 
 def douyin_topics(language: str) -> list[str]:
@@ -97,6 +137,7 @@ def build_metadata(
     cover_path: str = "",
     cover_vertical_path: str = "",
     total_seconds: Optional[float] = None,
+    zh_subtitles: Optional[bool] = None,
 ) -> dict:
     """组装一期 metadata（与现脚本 -metadata.json 字段兼容，另加 source）。"""
     chapters = build_chapters(items)
@@ -105,7 +146,8 @@ def build_metadata(
         if total_seconds is not None
         else sum(float(i["duration"]) for i in items)
     )
-    title = build_title(language, total, episode_no, brand)
+    title = build_title(language, total, episode_no, brand,
+                        zh_subtitles=zh_subtitles)
     stem = build_stem(language, total, episode_no, brand)
     description = (
         "\n".join(f"{c['timestamp']} {c['name']}" for c in chapters)
@@ -118,7 +160,7 @@ def build_metadata(
         "stem": stem,
         "description": description,
         "language": language,
-        "tags": tags_for(language),
+        "tags": tags_for(language, zh_subtitles=zh_subtitles),
         "partition_id": PARTITION_ID,
         "source": bili_source(author),
         "author": author,
